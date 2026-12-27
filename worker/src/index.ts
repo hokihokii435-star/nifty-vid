@@ -1,14 +1,15 @@
 
 /**
  * Lika AI Studio Worker
- * AI Video + AI Image + AI Voice (MP3)
+ * AI Video + AI Image + AI Voice MP3
  */
+
 export interface Env {
-  readonly ALLOWED_ORIGINS: string;
-  readonly HF_SPACE_BASE: string;
-  readonly HF_FN_NAME: string;
-  readonly AI: Ai;
-  readonly APIPEDIA_API_KEY?: string;
+  ALLOWED_ORIGINS: string;
+  HF_SPACE_BASE: string;
+  HF_FN_NAME: string;
+  AI: Ai;
+  APIPEDIA_API_KEY?: string;
 }
 
 const DEFAULT_NEGATIVE_PROMPT =
@@ -47,12 +48,20 @@ export default {
       return withCors(new Response(null, { status: 204 }), origin, env);
     }
 
+    if (req.method === "GET" && url.pathname === "/health") {
+      return withCors(jsonResponse({
+        ok: true,
+        ttsConfigured: Boolean(env.APIPEDIA_API_KEY?.trim())
+      }), origin, env);
+    }
+
     if (req.method === "POST" && url.pathname === "/generate") {
       try {
         return withCors(await handleGenerate(req, env), origin, env);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return withCors(jsonResponse({ error: msg }, 500), origin, env);
+        return withCors(jsonResponse({
+          error: err instanceof Error ? err.message : String(err)
+        }, 500), origin, env);
       }
     }
 
@@ -60,8 +69,9 @@ export default {
       try {
         return withCors(await handleImage(req, env), origin, env);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return withCors(jsonResponse({ error: msg }, 500), origin, env);
+        return withCors(jsonResponse({
+          error: err instanceof Error ? err.message : String(err)
+        }, 500), origin, env);
       }
     }
 
@@ -69,37 +79,44 @@ export default {
       try {
         return withCors(await handleTTS(req, env), origin, env);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return withCors(jsonResponse({ error: msg }, 500), origin, env);
+        return withCors(jsonResponse({
+          error: err instanceof Error ? err.message : String(err)
+        }, 500), origin, env);
       }
     }
 
-    if (req.method === "GET" && url.pathname === "/health") {
-      return withCors(jsonResponse({ ok: true }), origin, env);
-    }
-
     return withCors(jsonResponse({ error: "Not found" }, 404), origin, env);
-  },
+  }
 } satisfies ExportedHandler<Env>;
 
-/** AI Voice: generate downloadable MP3 through APIPedia. */
+/* ================= AI VOICE ================= */
+
 async function handleTTS(req: Request, env: Env): Promise<Response> {
-  if (!env.APIPEDIA_API_KEY) {
-    return jsonResponse({ error: "APIPEDIA_API_KEY is not configured." }, 500);
+  const apiKey = env.APIPEDIA_API_KEY?.trim();
+
+  if (!apiKey) {
+    return jsonResponse({
+      error: "API Key APIPedia belum terbaca oleh Worker Production.",
+      code: "MISSING_API_KEY"
+    }, 500);
   }
 
-  const body = (await req.json().catch(() => null)) as TTSParams | null;
+  const body = await req.json().catch(() => null) as TTSParams | null;
   const text = typeof body?.text === "string" ? body.text.trim() : "";
 
   if (!text) {
-    return jsonResponse({ error: "Text is required." }, 400);
+    return jsonResponse({ error: "Teks narasi masih kosong." }, 400);
   }
 
   if (text.length > 5000) {
-    return jsonResponse({ error: "Text must be 5000 characters or fewer." }, 400);
+    return jsonResponse({ error: "Maksimal 5000 karakter." }, 400);
   }
 
-  const allowedVoices = ["id-ID-ArdiNeural", "id-ID-GadisNeural"];
+  const allowedVoices = [
+    "id-ID-ArdiNeural",
+    "id-ID-GadisNeural"
+  ];
+
   const voice = allowedVoices.includes(body?.voice ?? "")
     ? body!.voice!
     : "id-ID-GadisNeural";
@@ -113,9 +130,9 @@ async function handleTTS(req: Request, env: Env): Promise<Response> {
   const upstream = await fetch("https://api.apipedia.id/v1/tts", {
     method: "POST",
     headers: {
-      "Authorization": `Bearer ${env.APIPEDIA_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      "Accept": "audio/mpeg",
+      Accept: "audio/mpeg"
     },
     body: JSON.stringify({
       text,
@@ -124,16 +141,16 @@ async function handleTTS(req: Request, env: Env): Promise<Response> {
       pitch,
       volume,
       bitrate,
-      server,
-    }),
+      server
+    })
   });
 
   if (!upstream.ok) {
     const detail = await upstream.text().catch(() => "");
     return jsonResponse({
-      error: `TTS provider error (${upstream.status}).`,
-      detail: detail.slice(0, 500),
-    }, upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502);
+      error: `APIPedia gagal (${upstream.status}).`,
+      detail: detail.slice(0, 500)
+    }, upstream.status);
   }
 
   return new Response(upstream.body, {
@@ -141,101 +158,129 @@ async function handleTTS(req: Request, env: Env): Promise<Response> {
     headers: {
       "Content-Type": "audio/mpeg",
       "Content-Disposition": 'attachment; filename="lika-ai-voice.mp3"',
-      "Cache-Control": "no-store",
-    },
+      "Cache-Control": "no-store"
+    }
   });
 }
 
-/** Generate one JPEG using Cloudflare Workers AI FLUX.1 Schnell. */
-async function handleImage(req: Request, env: Env): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as ImageParams | null;
-  const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+/* ================= AI IMAGE ================= */
 
-  if (!prompt) return jsonResponse({ error: "Prompt is required." }, 400);
+async function handleImage(req: Request, env: Env): Promise<Response> {
+  const body = await req.json().catch(() => null) as ImageParams | null;
+  const prompt = typeof body?.prompt === "string"
+    ? body.prompt.trim()
+    : "";
+
+  if (!prompt) {
+    return jsonResponse({ error: "Prompt is required." }, 400);
+  }
+
   if (prompt.length > 2048) {
-    return jsonResponse({ error: "Prompt must be 2048 characters or fewer." }, 400);
+    return jsonResponse({ error: "Prompt terlalu panjang." }, 400);
   }
 
   const steps = clampInt(body?.steps ?? 4, 4, 8);
-  const result = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
-    prompt,
-    steps,
-  });
+
+  const result = await env.AI.run(
+    "@cf/black-forest-labs/flux-1-schnell",
+    { prompt, steps }
+  );
 
   if (!result || typeof result.image !== "string") {
-    throw new Error("Workers AI returned no image data.");
+    throw new Error("Workers AI tidak menghasilkan gambar.");
   }
 
   const binary = atob(result.image);
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  const bytes = Uint8Array.from(
+    binary,
+    char => char.charCodeAt(0)
+  );
 
   return new Response(bytes, {
-    status: 200,
     headers: {
       "Content-Type": "image/jpeg",
       "Cache-Control": "no-store",
-      "Content-Disposition": 'inline; filename="lika-ai-image.jpg"',
-    },
+      "Content-Disposition": 'inline; filename="lika-ai-image.jpg"'
+    }
   });
 }
 
-/** Existing Wan 2.2 image-to-video flow. */
+/* ================= AI VIDEO ================= */
+
 async function handleGenerate(req: Request, env: Env): Promise<Response> {
   const form = await req.formData();
-  const image = form.get("image") as unknown;
+  const image = form.get("image");
   const paramsRaw = form.get("params");
 
   if (!(image instanceof File)) {
-    return jsonResponse({ error: "Missing 'image' form field" }, 400);
+    return jsonResponse({ error: "Gambar belum dipilih." }, 400);
   }
 
   if (image.size > 8 * 1024 * 1024) {
-    return jsonResponse({ error: "Image must be 8 MB or smaller" }, 413);
+    return jsonResponse({ error: "Ukuran gambar maksimal 8 MB." }, 413);
   }
 
-  const parsed = typeof paramsRaw === "string" ? safeJsonParse(paramsRaw) : null;
+  const parsed = typeof paramsRaw === "string"
+    ? safeJsonParse(paramsRaw)
+    : null;
+
   const userParams: UserParams =
-    parsed !== null && typeof parsed === "object" ? (parsed as UserParams) : {};
+    parsed !== null && typeof parsed === "object"
+      ? parsed as UserParams
+      : {};
 
   const imageRef = await uploadImageToSpace(image, env);
-  const eventId = await submitJob(imageRef, image.name, userParams, env);
+  const eventId = await submitJob(
+    imageRef,
+    image.name,
+    userParams,
+    env
+  );
 
   const upstream = await fetch(
     `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${eventId}`,
-    { method: "GET", headers: { Accept: "text/event-stream" } },
+    {
+      method: "GET",
+      headers: { Accept: "text/event-stream" }
+    }
   );
 
   if (!upstream.ok || !upstream.body) {
-    throw new Error(`Could not open result stream (${upstream.status}).`);
+    throw new Error(`Video gagal dibuka (${upstream.status}).`);
   }
 
   return new Response(upstream.body, {
-    status: 200,
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
-      "X-Accel-Buffering": "no",
-    },
+      "X-Accel-Buffering": "no"
+    }
   });
 }
 
-async function uploadImageToSpace(file: File, env: Env): Promise<string> {
+async function uploadImageToSpace(
+  file: File,
+  env: Env
+): Promise<string> {
   const fd = new FormData();
   fd.append("files", file, file.name || "input.png");
 
-  const res = await fetch(`${env.HF_SPACE_BASE}/gradio_api/upload`, {
-    method: "POST",
-    body: fd,
-  });
+  const res = await fetch(
+    `${env.HF_SPACE_BASE}/gradio_api/upload`,
+    {
+      method: "POST",
+      body: fd
+    }
+  );
 
   if (!res.ok) {
-    throw new Error(`Image upload failed (${res.status}). The Space may be sleeping or rate-limited.`);
+    throw new Error(`Upload gambar gagal (${res.status}).`);
   }
 
-  const paths = (await res.json()) as string[];
+  const paths = await res.json() as string[];
 
   if (!Array.isArray(paths) || !paths[0]) {
-    throw new Error("Upload returned an unexpected response shape.");
+    throw new Error("Hasil upload gambar tidak valid.");
   }
 
   return paths[0];
@@ -245,7 +290,7 @@ async function submitJob(
   imagePath: string,
   origName: string,
   params: UserParams,
-  env: Env,
+  env: Env
 ): Promise<string> {
   const inputImage = {
     path: imagePath,
@@ -253,13 +298,14 @@ async function submitJob(
     orig_name: origName,
     size: null,
     mime_type: null,
-    meta: { _type: "gradio.FileData" },
+    meta: { _type: "gradio.FileData" }
   };
 
   const data = [
     inputImage,
     null,
-    params.prompt?.trim() || "make this image come alive, cinematic motion, smooth animation",
+    params.prompt?.trim() ||
+      "make this image come alive, cinematic motion, smooth animation",
     clampInt(params.steps ?? 6, 1, 12),
     DEFAULT_NEGATIVE_PROMPT,
     clampFloat(params.duration_seconds ?? 3.5, 0.5, 4.5),
@@ -272,25 +318,32 @@ async function submitJob(
     3.0,
     16,
     false,
-    true,
+    true
   ];
 
-  const res = await fetch(`${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ data }),
-  });
+  const res = await fetch(
+    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data })
+    }
+  );
 
-  if (!res.ok) throw new Error(`Job submission failed (${res.status}).`);
+  if (!res.ok) {
+    throw new Error(`Pengiriman job video gagal (${res.status}).`);
+  }
 
-  const body = (await res.json()) as { event_id?: string };
+  const body = await res.json() as { event_id?: string };
 
   if (!body.event_id) {
-    throw new Error("Job submission returned no event_id.");
+    throw new Error("Video tidak memberikan event_id.");
   }
 
   return body.event_id;
 }
+
+/* ================= HELPERS ================= */
 
 function clampInt(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(n)));
@@ -311,12 +364,19 @@ function safeJsonParse(s: string): unknown {
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" }
   });
 }
 
-function withCors(res: Response, origin: string, env: Env): Response {
-  const allowed = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
+function withCors(
+  res: Response,
+  origin: string,
+  env: Env
+): Response {
+  const allowed = (env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map(s => s.trim());
+
   const headers = new Headers(res.headers);
 
   if (origin && allowed.includes(origin)) {
@@ -324,13 +384,19 @@ function withCors(res: Response, origin: string, env: Env): Response {
     headers.set("Vary", "Origin");
   }
 
-  headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  headers.set("Access-Control-Allow-Headers", "Content-Type");
+  headers.set(
+    "Access-Control-Allow-Methods",
+    "GET, POST, OPTIONS"
+  );
+  headers.set(
+    "Access-Control-Allow-Headers",
+    "Content-Type"
+  );
   headers.set("Access-Control-Max-Age", "86400");
 
   return new Response(res.body, {
     status: res.status,
     statusText: res.statusText,
-    headers,
+    headers
   });
 }

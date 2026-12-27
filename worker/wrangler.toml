@@ -21,7 +21,7 @@ ALLOWED_ORIGINS = "https://hokihokii435-star.github.io"
 HF_SPACE_BASE = "https://cbensimon-wan2-2-fp8da-aoti-preview2.hf.space"
 HF_FN_NAME = "generate_video"
 
-# Observability is free on Workers and saves headaches when something breaks
+# Observability enabled for Lika AI Video
 # in production. `wrangler tail` will stream logs live.
 [observability]
 enabled = true

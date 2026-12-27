@@ -25,3 +25,5 @@ HF_FN_NAME = "generate_video"
 # in production. `wrangler tail` will stream logs live.
 [observability]
 enabled = true
+[ai]
+binding = "AI"

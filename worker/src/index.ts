@@ -120,6 +120,16 @@ export default {
       }
     }
 
+    if (req.method === "POST" && url.pathname === "/assistant/video") {
+      try {
+        return withCors(await handleAssistantVideo(req, env), origin, env);
+      } catch (err) {
+        return withCors(jsonResponse({
+          error: err instanceof Error ? err.message : String(err)
+        }, 500), origin, env);
+      }
+    }
+
     if (req.method === "POST" && url.pathname === "/image") {
       try {
         return withCors(await handleImage(req, env), origin, env);
@@ -290,6 +300,41 @@ async function handleAssistant(req: Request, env: Env): Promise<Response> {
   }
 
   return jsonResponse({ reply: answer.trim() });
+}
+
+/* ============== PROMPT-TO-VIDEO ASSISTANT ============== */
+
+async function handleAssistantVideo(req: Request, env: Env): Promise<Response> {
+  const body = await req.json().catch(() => null) as { prompt?: string } | null;
+  const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+  if (!prompt) return jsonResponse({ error: "Prompt video masih kosong." }, 400);
+  if (prompt.length > 1800) return jsonResponse({ error: "Prompt maksimal 1.800 karakter." }, 400);
+
+  // Create a starting frame automatically, then pass it to the existing Wan video pipeline.
+  const imageResult = await (env.AI.run as any)(
+    "@cf/black-forest-labs/flux-1-schnell",
+    { prompt: "2D animated cinematic storyboard frame, consistent human character, " + prompt, steps: 4 }
+  ) as { image?: unknown };
+
+  if (!imageResult || typeof imageResult.image !== "string") {
+    throw new Error("AI belum berhasil membuat gambar awal.");
+  }
+
+  const binary = atob(imageResult.image);
+  const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+  const imageFile = new File([bytes], "lika-assistant-frame.jpg", { type: "image/jpeg" });
+  const form = new FormData();
+  form.append("image", imageFile);
+  form.append("params", JSON.stringify({
+    prompt: prompt + ", smooth continuous human body movement, natural walking cycle, fluid camera motion, consistent character design",
+    duration_seconds: 4.5,
+    steps: 6
+  }));
+
+  return await handleGenerate(
+    new Request(req.url, { method: "POST", body: form }),
+    env
+  );
 }
 
 /* ================= AI IMAGE ================= */

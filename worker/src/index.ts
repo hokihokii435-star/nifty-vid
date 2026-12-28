@@ -588,13 +588,10 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     const queuePrefix = session.apiPrefix ? `/${session.apiPrefix}` : "";
     const queueUrl =
       `${env.HF_SPACE_BASE.replace(/\/$/, "")}${queuePrefix}/queue/data?session_hash=${encodeURIComponent(sessionHash)}`;
-    const upstream = await fetch(queueUrl, {
-      method: "GET",
-      headers: {
-        Accept: "text/event-stream",
-        ...(job.cookies ? { Cookie: job.cookies } : {})
-      }
-    });
+    const upstream = await fetchGradioEventStreamWithReplicaRetry(
+      queueUrl,
+      job.cookies || uploaded.cookies || heartbeat.cookies
+    );
 
     if (!upstream.ok || !upstream.body) {
       const detail = await upstream.text().catch(() => "");

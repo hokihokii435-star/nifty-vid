@@ -19,7 +19,7 @@ compatibility_flags = ["nodejs_compat"]
 #   ever move to a paid backend.
 [vars]
 ALLOWED_ORIGINS = "https://hokihokii435-star.github.io,https://localhost"
-HF_SPACE_BASE = "https://cbensimon-wan2-2-fp8da-aoti-preview2.hf.space"
+HF_SPACE_BASE = "https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space"
 HF_FN_NAME = "generate_video"
 
 # Observability enabled for Lika AI Video

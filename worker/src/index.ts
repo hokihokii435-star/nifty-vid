@@ -110,6 +110,16 @@ export default {
       }
     }
 
+    if (req.method === "POST" && url.pathname === "/assistant") {
+      try {
+        return withCors(await handleAssistant(req, env), origin, env);
+      } catch (err) {
+        return withCors(jsonResponse({
+          error: err instanceof Error ? err.message : String(err)
+        }, 500), origin, env);
+      }
+    }
+
     if (req.method === "POST" && url.pathname === "/image") {
       try {
         return withCors(await handleImage(req, env), origin, env);
@@ -222,6 +232,51 @@ async function handleTTS(req: Request, env: Env): Promise<Response> {
       "Cache-Control": "no-store"
     }
   });
+}
+
+/* ================= FREE AI ASSISTANT ================= */
+
+async function handleAssistant(req: Request, env: Env): Promise<Response> {
+  const body = await req.json().catch(() => null) as {
+    messages?: Array<{ role?: string; content?: string }>
+  } | null;
+
+  const incoming = Array.isArray(body?.messages) ? body!.messages! : [];
+  const messages = incoming
+    .filter((m) =>
+      m && (m.role === "user" || m.role === "assistant") &&
+      typeof m.content === "string" && m.content.trim()
+    )
+    .slice(-10)
+    .map((m) => ({
+      role: m.role as "user" | "assistant",
+      content: (m.content as string).trim().slice(0, 3000)
+    }));
+
+  if (!messages.length || messages[messages.length - 1]?.role !== "user") {
+    return jsonResponse({ error: "Tulis pesan terlebih dahulu." }, 400);
+  }
+
+  const result = await (env.AI.run as any)(
+    "@cf/zai-org/glm-4.7-flash",
+    {
+      messages: [
+        {
+          role: "system",
+          content: "Kamu adalah LIKA Assistant, asisten kreatif di aplikasi LIKA AI STUDIO. Jawab dalam bahasa Indonesia yang santai, jelas, dan ringkas. Bantu pengguna menyusun ide video, storyboard, prompt gerakan, naskah narasi, dan langkah penggunaan fitur AI Video, AI Image, serta AI Voice. Jangan mengaku sudah membuat atau mengunduh video. Generator video saat ini membutuhkan satu gambar input dan hanya menghasilkan klip maksimal 4,5 detik per proses. Jika diminta video panjang, jelaskan bahwa perlu beberapa klip lalu disunting. Jangan menjanjikan layanan tanpa batas atau gratis tanpa kuota."
+        },
+        ...messages
+      ],
+      max_tokens: 700,
+      temperature: 0.7
+    }
+  ) as { response?: unknown };
+
+  if (!result || typeof result.response !== "string" || !result.response.trim()) {
+    throw new Error("Asisten AI belum memberikan jawaban. Coba lagi sebentar.");
+  }
+
+  return jsonResponse({ reply: result.response.trim() });
 }
 
 /* ================= AI IMAGE ================= */

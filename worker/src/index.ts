@@ -253,7 +253,34 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     throw new Error(`Video gagal dibuka (${upstream.status}).`);
   }
 
-  return new Response(upstream.body, {
+  // Inspect Gradio SSE events for diagnostics while forwarding every byte
+  // unchanged to the client. Never log successful video payloads or file URLs.
+  const decoder = new TextDecoder();
+  let pending = "";
+
+  const diagnosticStream = upstream.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        pending += decoder.decode(chunk, { stream: true });
+        let boundary = pending.indexOf("\\n\\n");
+
+        while (boundary !== -1) {
+          const eventBlock = pending.slice(0, boundary);
+          pending = pending.slice(boundary + 2);
+          logVideoSseEvent(eventBlock);
+          boundary = pending.indexOf("\\n\\n");
+        }
+
+        controller.enqueue(chunk);
+      },
+      flush() {
+        pending += decoder.decode();
+        if (pending.trim()) logVideoSseEvent(pending);
+      }
+    })
+  );
+
+  return new Response(diagnosticStream, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
@@ -345,6 +372,23 @@ async function submitJob(
   }
 
   return body.event_id;
+}
+
+
+function logVideoSseEvent(block: string): void {
+  const lines = block.split(/\\r?\\n/);
+  const eventName = lines.find(line => line.startsWith("event:"))
+    ?.slice(6).trim();
+  const data = lines
+    .filter(line => line.startsWith("data:"))
+    .map(line => line.slice(5).trim())
+    .join("\\n");
+
+  if (eventName === "error") {
+    console.error("HF_VIDEO_SSE_ERROR", data.slice(0, 1500) || "(empty error payload)");
+  } else if (eventName === "complete") {
+    console.log("HF_VIDEO_SSE_COMPLETE", data ? "completion event received" : "empty completion payload");
+  }
 }
 
 /* ================= HELPERS ================= */

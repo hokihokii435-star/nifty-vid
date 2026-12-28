@@ -262,13 +262,15 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         pending += decoder.decode(chunk, { stream: true });
-        let boundary = pending.indexOf("\n\n");
+        let boundaryMatch = /\r?\n\r?\n/.exec(pending);
+        let boundary = boundaryMatch?.index ?? -1;
 
         while (boundary !== -1) {
           const eventBlock = pending.slice(0, boundary);
-          pending = pending.slice(boundary + 2);
+          pending = pending.slice(boundary + boundaryMatch![0].length);
           logVideoSseEvent(eventBlock);
-          boundary = pending.indexOf("\n\n");
+          boundaryMatch = /\r?\n\r?\n/.exec(pending);
+          boundary = boundaryMatch?.index ?? -1;
         }
 
         controller.enqueue(chunk);
@@ -332,23 +334,19 @@ async function submitJob(
     meta: { _type: "gradio.FileData" }
   };
 
+  // Wan 2.2 Fast Gradio Space accepts 9 inputs:
+  // image, prompt, steps, negative prompt, duration, guidance scales,
+  // seed, and randomize-seed.
   const data = [
     inputImage,
-    null,
     params.prompt?.trim() ||
       "make this image come alive, cinematic motion, smooth animation",
-    clampInt(params.steps ?? 6, 1, 12),
+    clampInt(params.steps ?? 4, 1, 8),
     DEFAULT_NEGATIVE_PROMPT,
     clampFloat(params.duration_seconds ?? 3.5, 0.5, 4.5),
     1,
     1,
     42,
-    true,
-    6,
-    "UniPCMultistep",
-    3.0,
-    16,
-    false,
     true
   ];
 

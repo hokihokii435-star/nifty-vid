@@ -1,0 +1,42 @@
+name: Inspect Hugging Face Gradio transport
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gradio-transport-diagnostic.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-space:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Inspect public Space config and routing cookies
+        run: |
+          python - <<'PY'
+          import requests, json
+          base = "https://saravutw-wan2-2-i2v-lightning-4-8step-custom.hf.space"
+          s = requests.Session()
+          for path in ["/", "/config", "/gradio_api/info?all_endpoints=True"]:
+              r = s.get(base + path, timeout=45)
+              print("PATH", path, "STATUS", r.status_code, "FINAL", r.url)
+              print("SET_COOKIE_NAMES", [c.name for c in r.cookies])
+              print("SESSION_COOKIE_NAMES", sorted(s.cookies.keys()))
+              if path == "/config" and r.ok:
+                  cfg = r.json()
+                  print("PROTOCOL", cfg.get("protocol"))
+                  print("API_PREFIX", cfg.get("api_prefix"))
+                  print("VERSION", cfg.get("version"))
+                  print("DEPENDENCIES", [
+                      {"id": d.get("id"), "api_name": d.get("api_name"), "queue": d.get("queue")}
+                      for d in cfg.get("dependencies", [])
+                  ])
+              elif path.startswith("/gradio_api/info") and r.ok:
+                  print("API_INFO", json.dumps(r.json(), ensure_ascii=False)[:5000])
+          PY

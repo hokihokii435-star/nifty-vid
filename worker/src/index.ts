@@ -600,7 +600,12 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     const upstream = await fetchGradioEventStreamWithReplicaRetry(
       queueUrl,
       job.cookies || uploaded.cookies || heartbeat.cookies,
-      hfToken
+      hfToken,
+      () => fetchGradioEventStreamWithReplicaRetry(
+        queueUrl,
+        job.cookies || uploaded.cookies || heartbeat.cookies,
+        hfToken
+      )
     );
 
     if (!upstream.ok || !upstream.body) {
@@ -994,9 +999,11 @@ function createGradioQueueResultStream(
   stopHeartbeat: () => Promise<void>,
   env: Env,
   sessionCookies: string,
-  hfToken: string
+  hfToken: string,
+  reconnectQueue: () => Promise<Response>
 ): ReadableStream<Uint8Array> {
-  const reader = upstream.getReader();
+  let reader = upstream.getReader();
+  let reconnectAttempts = 0;
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let pending = "";
@@ -1010,7 +1017,18 @@ function createGradioQueueResultStream(
       try {
         while (!finished) {
           const part = await reader.read();
-          if (part.done) break;
+          if (part.done) {
+            if (reconnectAttempts < 8) {
+              reconnectAttempts++;
+              await new Promise(resolve => setTimeout(resolve, Math.min(1500, 250 * reconnectAttempts)));
+              const resumed = await reconnectQueue().catch(() => null);
+              if (resumed?.ok && resumed.body) {
+                reader = resumed.body.getReader();
+                continue;
+              }
+            }
+            break;
+          }
           pending += decoder.decode(part.value, { stream: true });
 
           let boundary = /\r?\n\r?\n/.exec(pending);

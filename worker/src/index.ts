@@ -631,71 +631,52 @@ async function fetchGradioEventStreamWithReplicaRetry(url: string): Promise<Resp
       if (![403, 404, 502, 503].includes(response.status) || attempt === 9) {
         return response;
       }
-      await new Promise(resolve => setTimeout(resolve, 250 + attempt * 200));
+      await new Promise(resolve => setTimeout(resolve, 300 + attempt * 250));
       continue;
     }
 
+    // Read the complete SSE response before returning it. Gradio may emit a
+    // heartbeat first and only then emit the session_not_found error; checking
+    // just the first event misses the actual replica-routing failure.
     const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
     const decoder = new TextDecoder();
-    const buffered: Uint8Array[] = [];
-    let pending = "";
-    let retryReplica = false;
-    let gotFirstEvent = false;
-
-    while (!gotFirstEvent) {
+    let text = "";
+    while (true) {
       const part = await reader.read();
       if (part.done) break;
-      buffered.push(part.value);
-      pending += decoder.decode(part.value, { stream: true });
-
-      const boundary = /\r?\n\r?\n/.exec(pending);
-      if (!boundary) continue;
-
-      const eventBlock = pending.slice(0, boundary.index);
-      const eventName = eventBlock.split(/\r?\n/)
-        .find(line => line.startsWith("event:"))?.slice(6).trim();
-      const data = eventBlock.split(/\r?\n/)
-        .filter(line => line.startsWith("data:"))
-        .map(line => line.slice(5).trim()).join("\n");
-
-      if (eventName === "error") {
-        let detail: any = null;
-        try { detail = JSON.parse(data); } catch { /* keep raw event */ }
-        const message = typeof detail?.message === "string" ? detail.message : data;
-        retryReplica = detail?.session_not_found === true ||
-          /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
-      }
-      gotFirstEvent = true;
+      chunks.push(part.value);
+      text += decoder.decode(part.value, { stream: true });
     }
+    text += decoder.decode();
 
-    if (retryReplica && attempt < 9) {
-      await reader.cancel().catch(() => undefined);
-      await new Promise(resolve => setTimeout(resolve, 250 + attempt * 200));
+    const blocks = text.split(/\\r?\\n\\r?\\n/);
+    const hasReplicaError = blocks.some(block => {
+      const eventName = block.split(/\\r?\\n/)
+        .find(line => line.startsWith("event:"))?.slice(6).trim();
+      if (eventName !== "error") return false;
+      const data = block.split(/\\r?\\n/)
+        .filter(line => line.startsWith("data:"))
+        .map(line => line.slice(5).trim()).join("\\n");
+      let detail: any = null;
+      try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
+      const message = typeof detail?.message === "string" ? detail.message : data;
+      return detail?.session_not_found === true ||
+        /404:\\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+    });
+
+    if (hasReplicaError && attempt < 9) {
+      await new Promise(resolve => setTimeout(resolve, 300 + attempt * 250));
       continue;
     }
 
-    // Rebuild the stream with the bytes already read, then continue forwarding
-    // the original response. The frontend still receives normal Gradio SSE.
-    const rebuilt = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        for (const chunk of buffered) controller.enqueue(chunk);
-        try {
-          while (true) {
-            const next = await reader.read();
-            if (next.done) break;
-            controller.enqueue(next.value);
-          }
-          controller.close();
-        } catch (error) {
-          controller.error(error);
-        }
-      },
-      cancel() {
-        return reader.cancel();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
       }
     });
-
-    return new Response(rebuilt, {
+    return new Response(body, {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers

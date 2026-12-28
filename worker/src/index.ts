@@ -369,9 +369,19 @@ async function handleAssistantVideo(req: Request, env: Env): Promise<Response> {
     throw new Error("AI belum berhasil membuat gambar awal.");
   }
 
-  const binary = atob(imageResult.image);
+  // Workers AI FLUX returns PNG bytes. Keep filename and MIME aligned for Gradio.
+  let binary: string;
+  try {
+    binary = atob(imageResult.image);
+  } catch {
+    throw new Error("Data gambar awal dari AI tidak valid (base64 rusak).");
+  }
   const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-  const imageFile = new File([bytes], "lika-assistant-frame.jpg", { type: "image/jpeg" });
+  const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 8 || !pngSignature.every((value, index) => bytes[index] === value)) {
+    throw new Error("Format gambar awal dari AI bukan PNG yang valid.");
+  }
+  const imageFile = new File([bytes], "lika-assistant-frame.png", { type: "image/png" });
   const form = new FormData();
   form.append("image", imageFile);
   form.append("params", JSON.stringify({

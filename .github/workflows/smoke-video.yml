@@ -86,7 +86,9 @@ jobs:
           if not isinstance(payload, list) or not payload:
               raise RuntimeError("Unexpected Gradio completion payload: " + repr(payload)[:1000])
 
-          video = payload[1] if len(payload) > 1 and payload[1] is not None else payload[0]
+          video = next((item for item in payload
+                        if isinstance(item, str) or
+                        (isinstance(item, dict) and isinstance(item.get("url"), str))), None)
           print("Worker completion output:", repr(video)[:1200])
           if not isinstance(video, dict) or not isinstance(video.get("url"), str):
               raise RuntimeError("Worker did not return an inline authenticated video URL")

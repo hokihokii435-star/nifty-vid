@@ -795,10 +795,13 @@ async function fetchGradioEventStreamWithReplicaRetry(
     const decoder = new TextDecoder();
     let pending = "";
     let shouldRetry = false;
-    let reachedFirstEvent = false;
+    let reachedFirstUsefulEvent = false;
     let streamEnded = false;
 
-    while (!reachedFirstEvent) {
+    // A queued Space may send heartbeat events before it resolves the
+    // replica/session. Do not commit to a replica on heartbeat alone:
+    // continue until generating/complete/error, then retry session 404s.
+    while (!reachedFirstUsefulEvent) {
       const part = await reader.read();
       if (part.done) {
         streamEnded = true;
@@ -806,22 +809,35 @@ async function fetchGradioEventStreamWithReplicaRetry(
       }
       prefix.push(part.value);
       pending += decoder.decode(part.value, { stream: true });
-      const boundary = /\r?\n\r?\n/.exec(pending);
-      if (!boundary) continue;
 
-      reachedFirstEvent = true;
-      const firstBlock = pending.slice(0, boundary.index);
-      const eventName = firstBlock.split(/\r?\n/)
-        .find(line => line.startsWith("event:"))?.slice(6).trim();
-      if (eventName === "error") {
-        const data = firstBlock.split(/\r?\n/)
-          .filter(line => line.startsWith("data:"))
-          .map(line => line.slice(5).trim()).join("\n");
-        let detail: any = null;
-        try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
-        const message = typeof detail?.message === "string" ? detail.message : data;
-        shouldRetry = detail?.session_not_found === true ||
-          /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+      let boundaryMatch = /\r?\n\r?\n/.exec(pending);
+      while (boundaryMatch) {
+        const eventBlock = pending.slice(0, boundaryMatch.index);
+        pending = pending.slice(boundaryMatch.index + boundaryMatch[0].length);
+        const eventName = eventBlock.split(/\r?\n/)
+          .find(line => line.startsWith("event:"))?.slice(6).trim();
+
+        if (eventName === "heartbeat") {
+          boundaryMatch = /\r?\n\r?\n/.exec(pending);
+          continue;
+        }
+
+        if (eventName) {
+          reachedFirstUsefulEvent = true;
+          if (eventName === "error") {
+            const data = eventBlock.split(/\r?\n/)
+              .filter(line => line.startsWith("data:"))
+              .map(line => line.slice(5).trim()).join("\n");
+            let detail: any = null;
+            try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
+            const message = typeof detail?.message === "string" ? detail.message : data;
+            shouldRetry = detail?.session_not_found === true ||
+              /404:\\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+          }
+          break;
+        }
+
+        boundaryMatch = /\r?\n\r?\n/.exec(pending);
       }
     }
 

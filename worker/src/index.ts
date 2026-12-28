@@ -2,6 +2,7 @@
 /**
  * Lika AI Studio Worker
  * AI Video + AI Image + AI Voice MP3
+ * Production Space URL is configured in worker/wrangler.toml.
  */
 
 export interface Env {

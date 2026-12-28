@@ -81,6 +81,20 @@ export default {
       return withCors(jsonResponse({ error: "Not found" }, 404), origin, env);
     }
 
+    if (req.method === "POST" && url.pathname === "/hf-token/check") {
+      const hfToken = (req.headers.get("X-HF-Token") ?? "").trim();
+      if (!hfToken || hfToken.length > 512 || !hfToken.startsWith("hf_")) {
+        return withCors(jsonResponse({ ok: false, error: "Token Hugging Face tidak valid." }, 400), origin, env);
+      }
+      const validation = await fetch("https://huggingface.co/api/whoami-v2", {
+        headers: { Authorization: `Bearer ${hfToken}`, Accept: "application/json" }
+      });
+      if (!validation.ok) {
+        return withCors(jsonResponse({ ok: false, error: "Token ditolak Hugging Face. Periksa token Read kamu." }, 401), origin, env);
+      }
+      return withCors(jsonResponse({ ok: true, message: "Token Hugging Face valid." }), origin, env);
+    }
+
     if (req.method === "GET" && url.pathname === "/health") {
       return withCors(jsonResponse({
         ok: true,

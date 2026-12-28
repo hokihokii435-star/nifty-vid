@@ -832,7 +832,7 @@ async function fetchGradioEventStreamWithReplicaRetry(
             try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
             const message = typeof detail?.message === "string" ? detail.message : data;
             shouldRetry = detail?.session_not_found === true ||
-              /404:\\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+              /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
           }
           break;
         }

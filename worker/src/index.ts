@@ -632,19 +632,27 @@ async function submitJob(
     meta: { _type: "gradio.FileData" }
   };
 
-  // Wan 2.2 Fast Gradio Space accepts 9 inputs:
-  // image, prompt, steps, negative prompt, duration, guidance scales,
-  // seed, and randomize-seed.
+  // Saravutw Wan 2.2 I2V Lightning Space exposes 16 UI inputs in this order:
+  // input image, optional last image, prompt, steps, negative prompt, duration,
+  // two guidance scales, seed, randomize seed, quality, scheduler, flow shift,
+  // frame multiplier, safe mode, and display-result toggle.
   const data = [
     inputImage,
+    null,
     params.prompt?.trim() ||
       "make this image come alive, cinematic motion, smooth animation",
-    clampInt(params.steps ?? 4, 1, 8),
+    clampInt(params.steps ?? 6, 1, 10),
     DEFAULT_NEGATIVE_PROMPT,
     clampFloat(params.duration_seconds ?? 3.5, 0.5, 4.5),
     1,
     1,
     42,
+    true,
+    5,
+    "UniPCMultistep",
+    3.0,
+    24,
+    false,
     true
   ];
 

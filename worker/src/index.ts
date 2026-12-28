@@ -933,6 +933,121 @@ async function fetchGradioEventStreamWithReplicaRetry(
   return lastResponse ?? new Response("Hugging Face tidak merespons.", { status: 502 });
 }
 
+function createGradioQueueResultStream(
+  upstream: ReadableStream<Uint8Array>,
+  eventId: string,
+  stopHeartbeat: () => Promise<void>
+): ReadableStream<Uint8Array> {
+  const reader = upstream.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let pending = "";
+  let finished = false;
+
+  const errorEvent = (message: unknown) =>
+    encoder.encode(`event: error\ndata: ${JSON.stringify(message)}\n\n`);
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        while (!finished) {
+          const part = await reader.read();
+          if (part.done) break;
+          pending += decoder.decode(part.value, { stream: true });
+
+          let boundary = /\r?\n\r?\n/.exec(pending);
+          while (boundary) {
+            const block = pending.slice(0, boundary.index);
+            pending = pending.slice(boundary.index + boundary[0].length);
+            const data = block.split(/\r?\n/)
+              .filter(line => line.startsWith("data:"))
+              .map(line => line.slice(5).trim())
+              .join("\n");
+            if (!data) {
+              boundary = /\r?\n\r?\n/.exec(pending);
+              continue;
+            }
+
+            let message: any;
+            try {
+              message = JSON.parse(data);
+            } catch {
+              throw new Error("Format pesan antrean Gradio tidak valid.");
+            }
+
+            const msg = message?.msg;
+            if (msg === "heartbeat" || msg === "log" || msg === "estimation") {
+              boundary = /\r?\n\r?\n/.exec(pending);
+              continue;
+            }
+            if (msg === "queue_full") {
+              throw new Error("Antrean Hugging Face sedang penuh. Coba lagi nanti.");
+            }
+            if (message?.event_id && message.event_id !== eventId) {
+              boundary = /\r?\n\r?\n/.exec(pending);
+              continue;
+            }
+
+            if (msg === "process_completed") {
+              if (message.success) {
+                const outputs = message.output?.data;
+                if (!Array.isArray(outputs) || !outputs.length) {
+                  throw new Error("Gradio menyelesaikan job tanpa mengembalikan file video.");
+                }
+                controller.enqueue(encoder.encode(
+                  `event: complete\ndata: ${JSON.stringify(outputs)}\n\n`
+                ));
+              } else {
+                const detail = message.output?.error ??
+                  message.output?.message ??
+                  message.output ??
+                  "Gradio gagal menyelesaikan job video.";
+                controller.enqueue(errorEvent(detail));
+              }
+              finished = true;
+              controller.close();
+              return;
+            }
+
+            if (msg === "process_generating" && message.success === false) {
+              const detail = message.output?.error ?? message.output?.message ??
+                "Gradio melaporkan kegagalan saat memproses video.";
+              controller.enqueue(errorEvent(detail));
+              finished = true;
+              controller.close();
+              return;
+            }
+
+            if (msg === "process_starts" || msg === "process_generating") {
+              controller.enqueue(encoder.encode(
+                `event: generating\ndata: ${JSON.stringify({ status: msg })}\n\n`
+              ));
+            }
+            boundary = /\r?\n\r?\n/.exec(pending);
+          }
+        }
+
+        if (!finished) {
+          controller.enqueue(errorEvent("Koneksi antrean Hugging Face terputus sebelum video selesai."));
+          controller.close();
+        }
+      } catch (error) {
+        if (!finished) {
+          controller.enqueue(errorEvent(error instanceof Error ? error.message : String(error)));
+          controller.close();
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined);
+        await stopHeartbeat();
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason).catch(() => undefined);
+      await stopHeartbeat();
+    }
+  });
+}
+
 function logVideoSseEvent(block: string): void {
   const lines = block.split(/\r?\n/);
   const eventName = lines.find(line => line.startsWith("event:"))

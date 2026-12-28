@@ -635,7 +635,8 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       () => fetchGradioEventStreamWithReplicaRetry(
         queueUrl,
         job.cookies || uploaded.cookies || heartbeat.cookies,
-        hfToken
+        hfToken,
+        session.replica
       )
     );
     return new Response(queueStream, {

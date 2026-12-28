@@ -482,7 +482,7 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     const bridgeForm = new FormData();
     bridgeForm.append("image", imageFile, imageFile.name || "input.png");
     bridgeForm.append("params", JSON.stringify(userParams));
-    const bridgeResponse = await fetch(`${bridgeBase.replace(/\/$/, "")}/generate`, {
+    const bridgeResponse = await fetch(`${(bridgeBase.endsWith("/") ? bridgeBase.slice(0, -1) : bridgeBase)}/generate`, {
       method: "POST",
       body: bridgeForm,
       headers: { Accept: "text/event-stream" }

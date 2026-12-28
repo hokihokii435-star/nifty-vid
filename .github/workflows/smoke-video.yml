@@ -20,7 +20,7 @@ jobs:
       - name: Generate a tiny safe test clip through the deployed Worker
         env:
           WORKER_BASE: https://lika-ai-video.hokihokii435.workers.dev
-          HF_SPACE_BASE: https://saravutw-wan2-2-i2v-lightning-4-8step-custom.hf.space
+          HF_SPACE_BASE: https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space
         run: |
           python - <<'PY'
           import json, os, sys, time

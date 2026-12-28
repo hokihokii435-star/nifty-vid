@@ -465,10 +465,13 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   );
 
   const upstream = await fetch(
-    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${eventId}`,
+    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${eventId}?session_hash=${encodeURIComponent(sessionHash)}`,
     {
       method: "GET",
-      headers: { Accept: "text/event-stream" }
+      headers: {
+        Accept: "text/event-stream",
+        "x-gradio-user": "api"
+      }
     }
   );
 
@@ -572,12 +575,17 @@ async function submitJob(
     true
   ];
 
+  // Reuse one Gradio session hash for job submission and the SSE stream.
+  const sessionHash = crypto.randomUUID();
   const res = await fetch(
     `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data })
+      headers: {
+        "Content-Type": "application/json",
+        "x-gradio-user": "api"
+      },
+      body: JSON.stringify({ data, session_hash: sessionHash })
     }
   );
 

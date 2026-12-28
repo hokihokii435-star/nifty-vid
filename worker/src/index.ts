@@ -391,7 +391,11 @@ async function handleAssistantVideo(req: Request, env: Env): Promise<Response> {
   }));
 
   return await handleGenerate(
-    new Request(req.url, { method: "POST", body: form }),
+    new Request(req.url, {
+      method: "POST",
+      headers: { ...(req.headers.get("X-HF-Token") ? { "X-HF-Token": req.headers.get("X-HF-Token")! } : {}) },
+      body: form
+    }),
     env
   );
 }
@@ -569,11 +573,15 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   // open for this session, upload the image, submit through /queue/join, and
   // read /queue/data. The /call/{api}/{event_id} shortcut can return 404 when
   // successive requests are routed to different Space replicas.
+  const hfToken = (req.headers.get("X-HF-Token") ?? "").trim();
+  if (hfToken && (hfToken.length > 512 || !hfToken.startsWith("hf_"))) {
+    return jsonResponse({ error: "Token Hugging Face tidak valid." }, 400);
+  }
   const sessionHash = crypto.randomUUID();
-  const session = await bootstrapGradioSession(env);
-  const heartbeat = await startGradioHeartbeat(env, sessionHash, session.cookies, session.apiPrefix);
+  const session = await bootstrapGradioSession(env, hfToken);
+  const heartbeat = await startGradioHeartbeat(env, sessionHash, session.cookies, session.apiPrefix, hfToken);
   try {
-    const uploaded = await uploadImageToSpace(imageFile, env, heartbeat.cookies, session.apiPrefix);
+    const uploaded = await uploadImageToSpace(imageFile, env, heartbeat.cookies, session.apiPrefix, hfToken);
     const job = await submitQueueJob(
       uploaded.path,
       imageFile.name,
@@ -582,7 +590,8 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       uploaded.cookies,
       session.fnIndex,
       sessionHash,
-      session.apiPrefix
+      session.apiPrefix,
+      hfToken
     );
 
     const queuePrefix = session.apiPrefix ? `/${session.apiPrefix}` : "";
@@ -590,7 +599,8 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       `${env.HF_SPACE_BASE.replace(/\/$/, "")}${queuePrefix}/queue/data?session_hash=${encodeURIComponent(sessionHash)}`;
     const upstream = await fetchGradioEventStreamWithReplicaRetry(
       queueUrl,
-      job.cookies || uploaded.cookies || heartbeat.cookies
+      job.cookies || uploaded.cookies || heartbeat.cookies,
+      hfToken
     );
 
     if (!upstream.ok || !upstream.body) {
@@ -603,7 +613,8 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       job.eventId,
       heartbeat.stop,
       env,
-      job.cookies || uploaded.cookies || heartbeat.cookies
+      job.cookies || uploaded.cookies || heartbeat.cookies,
+      hfToken
     );
     return new Response(queueStream, {
       headers: {
@@ -646,12 +657,14 @@ function updateGradioCookies(current: GradioCookies, response: Response): Gradio
 }
 
 async function bootstrapGradioSession(
-  env: Env
+  env: Env,
+  hfToken: string
 ): Promise<{ cookies: GradioCookies; fnIndex: number; apiPrefix: string }> {
   const base = env.HF_SPACE_BASE.replace(/\/$/, "");
   const root = await fetch(base + "/", {
     headers: {
       Accept: "text/html,application/xhtml+xml",
+      ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
     },
     redirect: "follow"
   });
@@ -664,7 +677,8 @@ async function bootstrapGradioSession(
   const configResponse = await fetch(base + "/config", {
     headers: {
       Accept: "application/json",
-      ...(cookies ? { Cookie: cookies } : {})
+      ...(cookies ? { Cookie: cookies } : {}),
+      ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
     }
   });
   if (!configResponse.ok) {
@@ -695,7 +709,8 @@ async function startGradioHeartbeat(
   env: Env,
   sessionHash: string,
   initialCookies: GradioCookies,
-  apiPrefix: string
+  apiPrefix: string,
+  hfToken: string
 ): Promise<{ cookies: GradioCookies; stop: () => Promise<void> }> {
   const prefix = apiPrefix ? `/${apiPrefix}` : "";
   const response = await fetch(
@@ -703,7 +718,8 @@ async function startGradioHeartbeat(
     {
       headers: {
         Accept: "text/event-stream",
-        ...(initialCookies ? { Cookie: initialCookies } : {})
+        ...(initialCookies ? { Cookie: initialCookies } : {}),
+        ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
       }
     }
   );
@@ -740,7 +756,8 @@ async function uploadImageToSpace(
   file: File,
   env: Env,
   initialCookies: GradioCookies,
-  apiPrefix: string
+  apiPrefix: string,
+  hfToken: string
 ): Promise<{ path: string; cookies: GradioCookies }> {
   const fd = new FormData();
   fd.append("files", file, file.name || "input.png");
@@ -751,7 +768,8 @@ async function uploadImageToSpace(
     {
       method: "POST",
       headers: {
-        ...(initialCookies ? { Cookie: initialCookies } : {})
+        ...(initialCookies ? { Cookie: initialCookies } : {}),
+        ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
       },
       body: fd
     }
@@ -780,7 +798,8 @@ async function submitQueueJob(
   initialCookies: GradioCookies,
   fnIndex: number,
   sessionHash: string,
-  apiPrefix: string
+  apiPrefix: string,
+  hfToken: string
 ): Promise<{ eventId: string; cookies: GradioCookies }> {
   // Match gradio_client's FileData shape, including the original filename.
   const inputImage = {
@@ -811,7 +830,8 @@ async function submitQueueJob(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(initialCookies ? { Cookie: initialCookies } : {})
+        ...(initialCookies ? { Cookie: initialCookies } : {}),
+        ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
       },
       body: JSON.stringify({ data, fn_index: fnIndex, session_hash: sessionHash })
     }
@@ -835,7 +855,8 @@ async function submitQueueJob(
  */
 async function fetchGradioEventStreamWithReplicaRetry(
   url: string,
-  initialCookies: GradioCookies
+  initialCookies: GradioCookies,
+  hfToken: string
 ): Promise<Response> {
   let lastResponse: Response | null = null;
   let cookies = initialCookies;
@@ -845,7 +866,8 @@ async function fetchGradioEventStreamWithReplicaRetry(
       method: "GET",
       headers: {
         Accept: "text/event-stream",
-        ...(cookies ? { Cookie: cookies } : {})
+        ...(cookies ? { Cookie: cookies } : {}),
+        ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
       }
     });
     cookies = updateGradioCookies(cookies, response);
@@ -958,7 +980,8 @@ function createGradioQueueResultStream(
   eventId: string,
   stopHeartbeat: () => Promise<void>,
   env: Env,
-  sessionCookies: string
+  sessionCookies: string,
+  hfToken: string
 ): ReadableStream<Uint8Array> {
   const reader = upstream.getReader();
   const decoder = new TextDecoder();
@@ -1035,7 +1058,8 @@ function createGradioQueueResultStream(
                   headers: {
                     Accept: "video/mp4,application/octet-stream;q=0.9,*/*;q=0.8",
                     Referer: env.HF_SPACE_BASE.replace(/\/$/, "") + "/",
-                    ...(sessionCookies ? { Cookie: sessionCookies } : {})
+                    ...(sessionCookies ? { Cookie: sessionCookies } : {}),
+                    ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {})
                   },
                   cf: { cacheTtl: 0, cacheEverything: false }
                 });

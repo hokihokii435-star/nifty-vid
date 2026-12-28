@@ -745,48 +745,74 @@ async function fetchGradioEventStreamWithReplicaRetry(
       continue;
     }
 
-    // Read the complete SSE response before returning it. Gradio may emit a
-    // heartbeat first and only then emit the session_not_found error; checking
-    // just the first event misses the actual replica-routing failure.
+    // Read only until the first complete SSE event. Buffering the entire
+    // generation here delays response headers and can cause mobile clients
+    // to report "Network connection lost" while the GPU is still working.
+    // Replay the small prefix, then stream the remaining upstream bytes live.
     const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
+    const prefix: Uint8Array[] = [];
     const decoder = new TextDecoder();
-    let text = "";
-    while (true) {
+    let pending = "";
+    let shouldRetry = false;
+    let reachedFirstEvent = false;
+    let streamEnded = false;
+
+    while (!reachedFirstEvent) {
       const part = await reader.read();
-      if (part.done) break;
-      chunks.push(part.value);
-      text += decoder.decode(part.value, { stream: true });
-    }
-    text += decoder.decode();
+      if (part.done) {
+        streamEnded = true;
+        break;
+      }
+      prefix.push(part.value);
+      pending += decoder.decode(part.value, { stream: true });
+      const boundary = /\r?\n\r?\n/.exec(pending);
+      if (!boundary) continue;
 
-    // Parse SSE using real newline boundaries; escaped backslashes here would miss every error event.
-    const blocks = text.split(/\r?\n\r?\n/);
-    const hasReplicaError = blocks.some(block => {
-      const eventName = block.split(/\r?\n/)
+      reachedFirstEvent = true;
+      const firstBlock = pending.slice(0, boundary.index);
+      const eventName = firstBlock.split(/\r?\n/)
         .find(line => line.startsWith("event:"))?.slice(6).trim();
-      if (eventName !== "error") return false;
-      const data = block.split(/\r?\n/)
-        .filter(line => line.startsWith("data:"))
-        .map(line => line.slice(5).trim()).join("\n");
-      let detail: any = null;
-      try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
-      const message = typeof detail?.message === "string" ? detail.message : data;
-      return detail?.session_not_found === true ||
-        /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
-    });
+      if (eventName === "error") {
+        const data = firstBlock.split(/\r?\n/)
+          .filter(line => line.startsWith("data:"))
+          .map(line => line.slice(5).trim()).join("\n");
+        let detail: any = null;
+        try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
+        const message = typeof detail?.message === "string" ? detail.message : data;
+        shouldRetry = detail?.session_not_found === true ||
+          /404:\\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+      }
+    }
 
-    if (hasReplicaError && attempt < 9) {
+    if (shouldRetry && attempt < 9) {
+      await reader.cancel().catch(() => undefined);
       await new Promise(resolve => setTimeout(resolve, 300 + attempt * 250));
       continue;
     }
 
     const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        for (const chunk of chunks) controller.enqueue(chunk);
-        controller.close();
+      async start(controller) {
+        try {
+          for (const chunk of prefix) controller.enqueue(chunk);
+          if (streamEnded) {
+            controller.close();
+            return;
+          }
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            controller.enqueue(part.value);
+          }
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
       }
     });
+
     return new Response(body, {
       status: response.status,
       statusText: response.statusText,

@@ -911,24 +911,34 @@ async function fetchGradioEventStreamWithReplicaRetry(
         pending = pending.slice(boundaryMatch.index + boundaryMatch[0].length);
         const eventName = eventBlock.split(/\r?\n/)
           .find(line => line.startsWith("event:"))?.slice(6).trim();
+        const data = eventBlock.split(/\r?\n/)
+          .filter(line => line.startsWith("data:"))
+          .map(line => line.slice(5).trim()).join("\n");
+        let detail: any = null;
+        try { detail = JSON.parse(data); } catch { /* raw event may not be JSON */ }
+        const messageType = detail?.msg;
 
-        if (eventName === "heartbeat") {
+        if (eventName === "heartbeat" ||
+            messageType === "heartbeat" ||
+            messageType === "log" ||
+            messageType === "estimation") {
           boundaryMatch = /\r?\n\r?\n/.exec(pending);
           continue;
         }
 
-        if (eventName) {
+        if (eventName === "error" || messageType === "error") {
+          const message = typeof detail?.message === "string" ? detail.message : data;
+          shouldRetry = detail?.session_not_found === true ||
+            /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
           reachedFirstUsefulEvent = true;
-          if (eventName === "error") {
-            const data = eventBlock.split(/\r?\n/)
-              .filter(line => line.startsWith("data:"))
-              .map(line => line.slice(5).trim()).join("\n");
-            let detail: any = null;
-            try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
-            const message = typeof detail?.message === "string" ? detail.message : data;
-            shouldRetry = detail?.session_not_found === true ||
-              /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
-          }
+          break;
+        }
+
+        if (messageType === "process_starts" ||
+            messageType === "process_generating" ||
+            messageType === "process_completed" ||
+            (eventName && eventName !== "data")) {
+          reachedFirstUsefulEvent = true;
           break;
         }
 
@@ -936,6 +946,9 @@ async function fetchGradioEventStreamWithReplicaRetry(
       }
     }
 
+    // A replica may silently close the stream after only heartbeat events.
+    // Retry the same event/session instead of returning a false early disconnect.
+    if (streamEnded && !reachedFirstUsefulEvent) shouldRetry = true;
     if (shouldRetry && attempt < 9) {
       await reader.cancel().catch(() => undefined);
       await new Promise(resolve => setTimeout(resolve, 300 + attempt * 250));

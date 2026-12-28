@@ -649,7 +649,6 @@ async function bootstrapGradioSession(
   const configResponse = await fetch(base + "/config", {
     headers: {
       Accept: "application/json",
-      "x-gradio-user": "lika-api",
       ...(cookies ? { Cookie: cookies } : {})
     }
   });
@@ -689,7 +688,6 @@ async function startGradioHeartbeat(
     {
       headers: {
         Accept: "text/event-stream",
-        "x-gradio-user": "lika-api",
         ...(initialCookies ? { Cookie: initialCookies } : {})
       }
     }
@@ -738,7 +736,6 @@ async function uploadImageToSpace(
     {
       method: "POST",
       headers: {
-        "x-gradio-user": "lika-api",
         ...(initialCookies ? { Cookie: initialCookies } : {})
       },
       body: fd
@@ -805,7 +802,6 @@ async function submitQueueJob(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-gradio-user": "lika-api",
         ...(initialCookies ? { Cookie: initialCookies } : {})
       },
       body: JSON.stringify({ data, fn_index: fnIndex, session_hash: sessionHash })
@@ -840,7 +836,6 @@ async function fetchGradioEventStreamWithReplicaRetry(
       method: "GET",
       headers: {
         Accept: "text/event-stream",
-        "x-gradio-user": "lika-api",
         ...(cookies ? { Cookie: cookies } : {})
       }
     });

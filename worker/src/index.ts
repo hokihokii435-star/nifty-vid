@@ -181,10 +181,12 @@ async function handleImage(req: Request, env: Env): Promise<Response> {
 
   const steps = clampInt(body?.steps ?? 4, 4, 8);
 
-  const result = await env.AI.run(
+  // Cloudflare's generated Workers AI type definitions may lag behind
+  // the FLUX model response shape. Keep the runtime response validated.
+  const result = await (env.AI.run as any)(
     "@cf/black-forest-labs/flux-1-schnell",
     { prompt, steps }
-  );
+  ) as { image?: unknown };
 
   if (!result || typeof result.image !== "string") {
     throw new Error("Workers AI tidak menghasilkan gambar.");
@@ -212,11 +214,13 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   const image = form.get("image");
   const paramsRaw = form.get("params");
 
-  if (!(image instanceof File)) {
+  if (!image || typeof image === "string") {
     return jsonResponse({ error: "Gambar belum dipilih." }, 400);
   }
 
-  if (image.size > 8 * 1024 * 1024) {
+  const imageFile = image as File;
+
+  if (imageFile.size > 8 * 1024 * 1024) {
     return jsonResponse({ error: "Ukuran gambar maksimal 8 MB." }, 413);
   }
 
@@ -229,10 +233,10 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       ? parsed as UserParams
       : {};
 
-  const imageRef = await uploadImageToSpace(image, env);
+  const imageRef = await uploadImageToSpace(imageFile, env);
   const eventId = await submitJob(
     imageRef,
-    image.name,
+    imageFile.name,
     userParams,
     env
   );

@@ -102,8 +102,14 @@ export default {
         ]);
         let apiNames: string[] = [];
         let dependencyCount = 0;
+        let apiPrefix = "";
+        let protocol = "";
+        let gradioVersion = "";
         if (config.ok) {
-          const cfg = await config.json() as { dependencies?: Array<{ api_name?: string | null }> };
+          const cfg = await config.json() as { dependencies?: Array<{ api_name?: string | null }>; api_prefix?: string; protocol?: string; version?: string };
+          apiPrefix = cfg.api_prefix ?? "";
+          protocol = cfg.protocol ?? "";
+          gradioVersion = cfg.version ?? "";
           const dependencies = Array.isArray(cfg.dependencies) ? cfg.dependencies : [];
           dependencyCount = dependencies.length;
           apiNames = [...new Set(dependencies.map(d => d.api_name).filter((n): n is string => typeof n === "string" && n.length > 0))];
@@ -117,6 +123,9 @@ export default {
           ok: root.ok && config.ok,
           spaceBase: base,
           configuredApiName: env.HF_FN_NAME,
+          apiPrefix,
+          protocol,
+          gradioVersion,
           rootStatus: root.status,
           configStatus: config.status,
           openapiStatus: openapi.status,
@@ -549,9 +558,9 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   // successive requests are routed to different Space replicas.
   const sessionHash = crypto.randomUUID();
   const session = await bootstrapGradioSession(env);
-  const heartbeat = await startGradioHeartbeat(env, sessionHash, session.cookies);
+  const heartbeat = await startGradioHeartbeat(env, sessionHash, session.cookies, session.apiPrefix);
   try {
-    const uploaded = await uploadImageToSpace(imageFile, env, heartbeat.cookies);
+    const uploaded = await uploadImageToSpace(imageFile, env, heartbeat.cookies, session.apiPrefix);
     const job = await submitQueueJob(
       uploaded.path,
       imageFile.name,
@@ -559,11 +568,13 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       env,
       uploaded.cookies,
       session.fnIndex,
-      sessionHash
+      sessionHash,
+      session.apiPrefix
     );
 
+    const queuePrefix = session.apiPrefix ? `/${session.apiPrefix}` : "";
     const queueUrl =
-      `${env.HF_SPACE_BASE.replace(/\/$/, "")}/queue/data?session_hash=${encodeURIComponent(sessionHash)}`;
+      `${env.HF_SPACE_BASE.replace(/\/$/, "")}${queuePrefix}/queue/data?session_hash=${encodeURIComponent(sessionHash)}`;
     const upstream = await fetch(queueUrl, {
       method: "GET",
       headers: {
@@ -625,7 +636,7 @@ function updateGradioCookies(current: GradioCookies, response: Response): Gradio
 
 async function bootstrapGradioSession(
   env: Env
-): Promise<{ cookies: GradioCookies; fnIndex: number }> {
+): Promise<{ cookies: GradioCookies; fnIndex: number; apiPrefix: string }> {
   const base = env.HF_SPACE_BASE.replace(/\/$/, "");
   const root = await fetch(base + "/", {
     headers: {
@@ -654,6 +665,9 @@ async function bootstrapGradioSession(
   cookies = updateGradioCookies(cookies, configResponse);
   const config = await configResponse.json() as {
     dependencies?: Array<{ id?: number; api_name?: string | null }>;
+    api_prefix?: string;
+    protocol?: string;
+    version?: string;
   };
   const dependencies = Array.isArray(config.dependencies) ? config.dependencies : [];
   const index = dependencies.findIndex(dep =>
@@ -664,16 +678,19 @@ async function bootstrapGradioSession(
     throw new Error(`Endpoint Gradio ${env.HF_FN_NAME} tidak ditemukan. Endpoint tersedia: ${names}`);
   }
   const fnIndex = dependencies[index]?.id ?? index;
-  return { cookies, fnIndex };
+  const apiPrefix = (config.api_prefix ?? "").replace(/^\\/+|\\/+$/g, "");
+  return { cookies, fnIndex, apiPrefix };
 }
 
 async function startGradioHeartbeat(
   env: Env,
   sessionHash: string,
-  initialCookies: GradioCookies
+  initialCookies: GradioCookies,
+  apiPrefix: string
 ): Promise<{ cookies: GradioCookies; stop: () => Promise<void> }> {
+  const prefix = apiPrefix ? `/${apiPrefix}` : "";
   const response = await fetch(
-    `${env.HF_SPACE_BASE.replace(/\/$/, "")}/heartbeat/${encodeURIComponent(sessionHash)}`,
+    `${env.HF_SPACE_BASE.replace(/\/$/, "")}${prefix}/heartbeat/${encodeURIComponent(sessionHash)}`,
     {
       headers: {
         Accept: "text/event-stream",
@@ -714,13 +731,15 @@ async function startGradioHeartbeat(
 async function uploadImageToSpace(
   file: File,
   env: Env,
-  initialCookies: GradioCookies
+  initialCookies: GradioCookies,
+  apiPrefix: string
 ): Promise<{ path: string; cookies: GradioCookies }> {
   const fd = new FormData();
   fd.append("files", file, file.name || "input.png");
 
+  const prefix = apiPrefix ? `/${apiPrefix}` : "";
   const res = await fetch(
-    `${env.HF_SPACE_BASE}/gradio_api/upload`,
+    `${env.HF_SPACE_BASE.replace(/\/$/, "")}${prefix}/upload`,
     {
       method: "POST",
       headers: {
@@ -753,7 +772,8 @@ async function submitQueueJob(
   env: Env,
   initialCookies: GradioCookies,
   fnIndex: number,
-  sessionHash: string
+  sessionHash: string,
+  apiPrefix: string
 ): Promise<{ eventId: string; cookies: GradioCookies }> {
   // Match gradio_client's FileData shape, including the original filename.
   const inputImage = {
@@ -783,8 +803,9 @@ async function submitQueueJob(
     true
   ];
 
+  const prefix = apiPrefix ? `/${apiPrefix}` : "";
   const response = await fetch(
-    `${env.HF_SPACE_BASE.replace(/\/$/, "")}/queue/join`,
+    `${env.HF_SPACE_BASE.replace(/\/$/, "")}${prefix}/queue/join`,
     {
       method: "POST",
       headers: {

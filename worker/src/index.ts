@@ -268,15 +268,28 @@ async function handleAssistant(req: Request, env: Env): Promise<Response> {
         ...messages
       ],
       max_tokens: 700,
-      temperature: 0.7
+      max_completion_tokens: 700,
+      temperature: 0.7,
+      chat_template_kwargs: { enable_thinking: false }
     }
-  ) as { response?: unknown };
+  ) as {
+    response?: unknown;
+    choices?: Array<{ message?: { content?: unknown } }>;
+  };
 
-  if (!result || typeof result.response !== "string" || !result.response.trim()) {
-    throw new Error("Asisten AI belum memberikan jawaban. Coba lagi sebentar.");
+  // Workers AI model responses may use either the legacy response field
+  // or the OpenAI-compatible choices[0].message.content shape.
+  const answer =
+    typeof result?.response === "string" ? result.response :
+    typeof result?.choices?.[0]?.message?.content === "string"
+      ? result.choices[0].message.content
+      : "";
+
+  if (!answer.trim()) {
+    throw new Error("Model AI tidak mengirim teks jawaban. Periksa kuota atau status Workers AI.");
   }
 
-  return jsonResponse({ reply: result.response.trim() });
+  return jsonResponse({ reply: answer.trim() });
 }
 
 /* ================= AI IMAGE ================= */

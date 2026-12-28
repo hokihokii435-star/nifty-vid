@@ -87,6 +87,7 @@ jobs:
               raise RuntimeError("Unexpected Gradio completion payload: " + repr(payload)[:1000])
 
           video = payload[0]
+          print("Raw Gradio video output:", repr(video)[:1200])
           if isinstance(video, str):
               file_url = video if video.startswith("http") else space + "/gradio_api/file=" + video.lstrip("/")
           elif isinstance(video, dict):

@@ -468,23 +468,29 @@ async function handleVideoFile(req: Request, env: Env, attachment: boolean): Pro
     return jsonResponse({ error: "Alamat file video tidak diizinkan." }, 403);
   }
 
-  const headers = new Headers();
+  const headers = new Headers({ "Cache-Control": "no-cache", "Pragma": "no-cache" });
   const range = req.headers.get("Range");
   if (range) headers.set("Range", range);
-  // Hugging Face may route a file request to a replica that does not own
-  // the generated file. Retry transient replica-mismatch responses without
-  // regenerating the video or spending additional GPU quota.
+  // Gradio file routes can return 403/404 when a request is routed to a
+  // replica that does not own the temporary output. Use a distinct cache key
+  // on every retry so the edge does not replay the same failed response.
   let upstream: Response | null = null;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    upstream = await fetch(fileUrl.toString(), { headers });
+  let lastDetail = "";
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const retryUrl = new URL(fileUrl.toString());
+    retryUrl.searchParams.set("_lika_retry", `${Date.now()}-${attempt}-${crypto.randomUUID()}`);
+    upstream = await fetch(retryUrl.toString(), { headers, cf: { cacheTtl: 0, cacheEverything: false } });
     if (upstream.ok || upstream.status === 206) break;
-    if (![403, 404, 502, 503].includes(upstream.status) || attempt === 7) break;
-    await new Promise(resolve => setTimeout(resolve, 250 + attempt * 150));
+    lastDetail = (await upstream.clone().text().catch(() => "")).slice(0, 300);
+    if (![403, 404, 429, 502, 503].includes(upstream.status) || attempt === 9) break;
+    await new Promise(resolve => setTimeout(resolve, 300 + attempt * 200));
   }
 
   if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+    console.error("HF_VIDEO_FILE_FETCH_FAILED", upstream?.status, lastDetail);
     return jsonResponse({
-      error: `Gagal mengambil file video dari server (${upstream?.status ?? "unknown"}). Coba buka atau unduh lagi beberapa saat kemudian.`
+      error: `Gagal mengambil file video dari server (${upstream?.status ?? "unknown"}).`,
+      detail: lastDetail
     }, upstream?.status ?? 502);
   }
 

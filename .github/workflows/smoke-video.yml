@@ -1,0 +1,120 @@
+name: LIKA real video smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/smoke-video.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-and-verify-mp4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Generate a tiny safe test clip through the deployed Worker
+        env:
+          WORKER_BASE: https://lika-ai-video.hokihokii435.workers.dev
+          HF_SPACE_BASE: https://saravutw-wan2-2-i2v-lightning-4-8step-custom.hf.space
+        run: |
+          python - <<'PY'
+          import json, os, sys, time
+          from urllib.parse import quote, urljoin
+          import requests
+
+          worker = os.environ["WORKER_BASE"].rstrip("/")
+          space = os.environ["HF_SPACE_BASE"].rstrip("/")
+          source = "https://raw.githubusercontent.com/gradio-app/gradio/main/test/test_files/bus.png"
+
+          image = requests.get(source, timeout=45)
+          image.raise_for_status()
+          if not image.headers.get("content-type", "").startswith("image/"):
+              raise RuntimeError("Public test fixture is not an image")
+          print(f"Test image downloaded: {len(image.content)} bytes")
+
+          params = {
+              "prompt": "A city bus moves slowly forward on a quiet street, smooth natural motion, stable camera, realistic movement, no text",
+              "duration_seconds": 0.5,
+              "steps": 1
+          }
+          response = requests.post(
+              worker + "/generate",
+              data={"params": json.dumps(params)},
+              files={"image": ("bus.png", image.content, "image/png")},
+              headers={"Accept": "text/event-stream"},
+              stream=True,
+              timeout=(30, 1200)
+          )
+          print("Worker generate HTTP:", response.status_code)
+          if response.status_code != 200:
+              raise RuntimeError("Worker rejected generation: " + response.text[:1200])
+          if "text/event-stream" not in response.headers.get("content-type", ""):
+              raise RuntimeError("Worker did not return an SSE stream: " + response.headers.get("content-type", ""))
+
+          event_name = None
+          data_lines = []
+          payload = None
+          started = time.time()
+          for raw in response.iter_lines(decode_unicode=True):
+              line = raw or ""
+              if line.startswith("event:"):
+                  event_name = line[6:].strip()
+              elif line.startswith("data:"):
+                  data_lines.append(line[5:].strip())
+              elif not line:
+                  data = "\\n".join(data_lines)
+                  if event_name == "error":
+                      raise RuntimeError("Gradio generation error: " + data[:1500])
+                  if event_name == "complete":
+                      payload = json.loads(data)
+                      break
+                  event_name, data_lines = None, []
+              if time.time() - started > 1200:
+                  raise TimeoutError("Generation exceeded 20 minutes")
+
+          response.close()
+          if payload is None:
+              raise RuntimeError("SSE ended without a complete event")
+          if not isinstance(payload, list) or not payload:
+              raise RuntimeError("Unexpected Gradio completion payload: " + repr(payload)[:1000])
+
+          video = payload[0]
+          if isinstance(video, str):
+              file_url = video if video.startswith("http") else space + "/gradio_api/file=" + video.lstrip("/")
+          elif isinstance(video, dict):
+              candidate = video.get("url") or video.get("path")
+              if not candidate:
+                  raise RuntimeError("No URL/path in video FileData: " + repr(video)[:1000])
+              if candidate.startswith("http"):
+                  file_url = candidate
+              elif candidate.startswith("/gradio_api/file=") or candidate.startswith("/file="):
+                  file_url = space + candidate
+              else:
+                  file_url = space + "/gradio_api/file=" + candidate.lstrip("/")
+          else:
+              raise RuntimeError("Unexpected video output: " + repr(video)[:1000])
+
+          print("Gradio generation completed; checking Worker playback proxy")
+          query = quote(file_url, safe="")
+          playback = requests.get(worker + "/video?url=" + query, timeout=(30, 180))
+          print("Playback proxy HTTP:", playback.status_code, "type:", playback.headers.get("content-type"))
+          playback.raise_for_status()
+          video_bytes = playback.content
+          if len(video_bytes) < 4096:
+              raise RuntimeError(f"Video response too small: {len(video_bytes)} bytes")
+          if b"ftyp" not in video_bytes[:64]:
+              raise RuntimeError("Playback response does not contain an MP4 ftyp signature")
+          print(f"MP4 playback verified: {len(video_bytes)} bytes")
+
+          download = requests.get(worker + "/download?url=" + query, timeout=(30, 180))
+          print("Download proxy HTTP:", download.status_code, "type:", download.headers.get("content-type"))
+          download.raise_for_status()
+          if len(download.content) != len(video_bytes) or b"ftyp" not in download.content[:64]:
+              raise RuntimeError("Download proxy did not return the same valid MP4")
+          if "attachment" not in download.headers.get("content-disposition", ""):
+              raise RuntimeError("Download response is missing attachment disposition")
+          print("PASS: real MP4 generated, playable through /video, and downloadable through /download")
+          PY

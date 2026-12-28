@@ -12,6 +12,7 @@
 ![Tailwind](https://img.shields.io/badge/Tailwind-3-38BDF8?logo=tailwindcss&logoColor=white)
 ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)
 ![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Wan%202.2-FFD21E?logo=huggingface&logoColor=black)
+[![Render](https://img.shields.io/badge/Render-Free%20Bridge-46E3B7?logo=render&logoColor=white)](https://render.com/deploy?repo=https://github.com/hokihokii435-star/nifty-vid)
 ![License](https://img.shields.io/badge/License-MIT-10B981)
 
 </div>

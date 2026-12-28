@@ -556,9 +556,15 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       ? parsed as UserParams
       : {};
 
+  const hfToken = (req.headers.get("X-HF-Token") ?? "").trim();
+  if (hfToken && (hfToken.length > 512 || !hfToken.startsWith("hf_"))) {
+    return jsonResponse({ error: "Token Hugging Face tidak valid." }, 400);
+  }
+
   // When configured, use the persistent HTTP/2 bridge so upload, queue,
   // event stream, and MP4 download share one upstream client connection.
-  // Keep the direct Gradio path as a fallback until the bridge is deployed.
+  // Forward the account token so bridge mode does not silently fall back to
+  // anonymous Hugging Face quota.
   const bridgeBase = env.GRADIO_BRIDGE_URL?.trim();
   if (bridgeBase) {
     const bridgeForm = new FormData();
@@ -567,7 +573,10 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     const bridgeResponse = await fetch(`${(bridgeBase.endsWith("/") ? bridgeBase.slice(0, -1) : bridgeBase)}/generate`, {
       method: "POST",
       body: bridgeForm,
-      headers: { Accept: "text/event-stream" }
+      headers: {
+        Accept: "text/event-stream",
+        ...(hfToken ? { "X-HF-Token": hfToken } : {})
+      }
     });
     if (!bridgeResponse.ok || !bridgeResponse.body) {
       const detail = await bridgeResponse.text().catch(() => "");
@@ -587,10 +596,6 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   // open for this session, upload the image, submit through /queue/join, and
   // read /queue/data. The /call/{api}/{event_id} shortcut can return 404 when
   // successive requests are routed to different Space replicas.
-  const hfToken = (req.headers.get("X-HF-Token") ?? "").trim();
-  if (hfToken && (hfToken.length > 512 || !hfToken.startsWith("hf_"))) {
-    return jsonResponse({ error: "Token Hugging Face tidak valid." }, 400);
-  }
   const sessionHash = crypto.randomUUID();
   const session = await bootstrapGradioSession(env, hfToken);
   const heartbeat = await startGradioHeartbeat(env, sessionHash, session.cookies, session.apiPrefix, hfToken, session.replica);

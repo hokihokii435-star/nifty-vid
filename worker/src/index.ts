@@ -650,6 +650,7 @@ async function fetchGradioEventStreamWithReplicaRetry(url: string): Promise<Resp
     }
     text += decoder.decode();
 
+    // Parse SSE using real newline boundaries; escaped backslashes here would miss every error event.
     const blocks = text.split(/\r?\n\r?\n/);
     const hasReplicaError = blocks.some(block => {
       const eventName = block.split(/\r?\n/)

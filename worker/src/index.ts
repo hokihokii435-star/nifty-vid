@@ -91,6 +91,47 @@ export default {
       }), origin, env);
     }
 
+    // Safe, read-only upstream diagnostics. This reveals no credentials or cookies.
+    if (req.method === "GET" && url.pathname === "/diagnostics") {
+      try {
+        const base = env.HF_SPACE_BASE.replace(/\\/$/, "");
+        const [root, config, openapi] = await Promise.all([
+          fetch(base + "/", { headers: { Accept: "text/html" } }),
+          fetch(base + "/config", { headers: { Accept: "application/json" } }),
+          fetch(base + "/gradio_api/openapi.json", { headers: { Accept: "application/json" } })
+        ]);
+        let apiNames: string[] = [];
+        let dependencyCount = 0;
+        if (config.ok) {
+          const cfg = await config.json() as { dependencies?: Array<{ api_name?: string | null }> };
+          const dependencies = Array.isArray(cfg.dependencies) ? cfg.dependencies : [];
+          dependencyCount = dependencies.length;
+          apiNames = [...new Set(dependencies.map(d => d.api_name).filter((n): n is string => typeof n === "string" && n.length > 0))];
+        }
+        let openapiPaths: string[] = [];
+        if (openapi.ok) {
+          const spec = await openapi.json() as { paths?: Record<string, unknown> };
+          openapiPaths = Object.keys(spec.paths ?? {}).filter(p => p.includes("/call/") || p.includes("generate"));
+        }
+        return withCors(jsonResponse({
+          ok: root.ok && config.ok,
+          spaceBase: base,
+          configuredApiName: env.HF_FN_NAME,
+          rootStatus: root.status,
+          configStatus: config.status,
+          openapiStatus: openapi.status,
+          dependencyCount,
+          apiNames,
+          openapiPaths
+        }), origin, env);
+      } catch (err) {
+        return withCors(jsonResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        }, 502), origin, env);
+      }
+    }
+
 
     if (req.method === "GET" && (url.pathname === "/video" || url.pathname === "/download")) {
       try {

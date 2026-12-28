@@ -600,12 +600,7 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     const upstream = await fetchGradioEventStreamWithReplicaRetry(
       queueUrl,
       job.cookies || uploaded.cookies || heartbeat.cookies,
-      hfToken,
-      () => fetchGradioEventStreamWithReplicaRetry(
-        queueUrl,
-        job.cookies || uploaded.cookies || heartbeat.cookies,
-        hfToken
-      )
+      hfToken
     );
 
     if (!upstream.ok || !upstream.body) {
@@ -619,7 +614,12 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       heartbeat.stop,
       env,
       job.cookies || uploaded.cookies || heartbeat.cookies,
-      hfToken
+      hfToken,
+      () => fetchGradioEventStreamWithReplicaRetry(
+        queueUrl,
+        job.cookies || uploaded.cookies || heartbeat.cookies,
+        hfToken
+      )
     );
     return new Response(queueStream, {
       headers: {

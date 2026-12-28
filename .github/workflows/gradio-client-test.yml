@@ -1,0 +1,83 @@
+name: Diagnose Hugging Face Gradio client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gradio-client-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  direct-space-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Gradio client
+        run: pip install --disable-pip-version-check gradio_client requests
+      - name: Test the Space with the official client
+        run: |
+          python - <<'PY'
+          import os, requests, time
+          from gradio_client import Client, handle_file
+
+          image = requests.get(
+              "https://raw.githubusercontent.com/gradio-app/gradio/main/test/test_files/bus.png",
+              timeout=45
+          )
+          image.raise_for_status()
+          with open("bus.png", "wb") as f:
+              f.write(image.content)
+
+          space_id = "Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom"
+          client = Client(space_id, verbose=True)
+          print("Connected to Space:", space_id)
+          print("Discovered API:")
+          client.view_api()
+
+          args = [
+              handle_file("bus.png"),
+              None,
+              "A city bus moves slowly forward on a quiet street, smooth natural motion, stable camera, realistic movement, no text",
+              1,
+              "blurry, low quality, watermark, deformed",
+              0.5,
+              1,
+              1,
+              42,
+              True,
+              5,
+              "UniPCMultistep",
+              3.0,
+              16,
+              False,
+              True,
+          ]
+          job = client.submit(*args, api_name="/generate_video")
+          started = time.time()
+          while not job.done():
+              status = job.status()
+              print("Job status:", status)
+              if time.time() - started > 1200:
+                  job.cancel()
+                  raise TimeoutError("Gradio client job exceeded 20 minutes")
+              time.sleep(5)
+          result = job.result()
+          print("Gradio client result type:", type(result).__name__)
+          print("Gradio client result:", repr(result)[:2000])
+
+          candidates = list(result) if isinstance(result, (tuple, list)) else [result]
+          file_path = next((x for x in candidates if isinstance(x, str) and os.path.isfile(x)), None)
+          if not file_path:
+              raise RuntimeError("Gradio client did not download a local video file.")
+          with open(file_path, "rb") as f:
+              data = f.read()
+          if len(data) < 4096 or b"ftyp" not in data[:64]:
+              raise RuntimeError("Gradio client output is not a valid MP4.")
+          print(f"PASS: official Gradio client generated an MP4 ({len(data)} bytes).")
+          PY

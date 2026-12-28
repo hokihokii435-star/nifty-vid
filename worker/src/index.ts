@@ -543,65 +543,57 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     });
   }
 
-  // Keep the same Gradio identity and cookies across upload, queue submit,
-  // and SSE polling. Hugging Face may use its affinity cookie to route these
-  // requests back to the replica that owns the uploaded file and queue session.
-  // Establish the Space session first so Hugging Face can issue its replica-affinity cookie.
-  // Reuse that cookie for upload, job submission, and the event stream.
-  const initialCookies = await bootstrapGradioSession(env);
-  const uploaded = await uploadImageToSpace(imageFile, env, initialCookies);
-  const job = await submitJob(
-    uploaded.path,
-    imageFile.name,
-    userParams,
-    env,
-    uploaded.cookies
-  );
+  // Mirror the official Gradio client transport: keep a persistent heartbeat
+  // open for this session, upload the image, submit through /queue/join, and
+  // read /queue/data. The /call/{api}/{event_id} shortcut can return 404 when
+  // successive requests are routed to different Space replicas.
+  const sessionHash = crypto.randomUUID();
+  const session = await bootstrapGradioSession(env);
+  const heartbeat = await startGradioHeartbeat(env, sessionHash, session.cookies);
+  try {
+    const uploaded = await uploadImageToSpace(imageFile, env, heartbeat.cookies);
+    const job = await submitQueueJob(
+      uploaded.path,
+      imageFile.name,
+      userParams,
+      env,
+      uploaded.cookies,
+      session.fnIndex,
+      sessionHash
+    );
 
-  const eventUrl =
-    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${job.eventId}?session_hash=${encodeURIComponent(job.sessionHash)}`;
-  const upstream = await fetchGradioEventStreamWithReplicaRetry(eventUrl, job.cookies);
-
-  if (!upstream.ok || !upstream.body) {
-    throw new Error(`Video gagal dibuka (${upstream.status}).`);
-  }
-
-  // Inspect Gradio SSE events for diagnostics while forwarding every byte
-  // unchanged to the client. Never log successful video payloads or file URLs.
-  const decoder = new TextDecoder();
-  let pending = "";
-
-  const diagnosticStream = upstream.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        pending += decoder.decode(chunk, { stream: true });
-        let boundaryMatch = /\r?\n\r?\n/.exec(pending);
-        let boundary = boundaryMatch?.index ?? -1;
-
-        while (boundary !== -1) {
-          const eventBlock = pending.slice(0, boundary);
-          pending = pending.slice(boundary + boundaryMatch![0].length);
-          logVideoSseEvent(eventBlock);
-          boundaryMatch = /\r?\n\r?\n/.exec(pending);
-          boundary = boundaryMatch?.index ?? -1;
-        }
-
-        controller.enqueue(chunk);
-      },
-      flush() {
-        pending += decoder.decode();
-        if (pending.trim()) logVideoSseEvent(pending);
+    const queueUrl =
+      `${env.HF_SPACE_BASE.replace(/\/$/, "")}/queue/data?session_hash=${encodeURIComponent(sessionHash)}`;
+    const upstream = await fetch(queueUrl, {
+      method: "GET",
+      headers: {
+        Accept: "text/event-stream",
+        "x-gradio-user": "lika-api",
+        ...(job.cookies ? { Cookie: job.cookies } : {})
       }
-    })
-  );
+    });
 
-  return new Response(diagnosticStream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "X-Accel-Buffering": "no"
+    if (!upstream.ok || !upstream.body) {
+      const detail = await upstream.text().catch(() => "");
+      throw new Error(`Video gagal dibuka (${upstream.status}): ${detail.slice(0, 300)}`);
     }
-  });
+
+    const queueStream = createGradioQueueResultStream(
+      upstream.body,
+      job.eventId,
+      heartbeat.stop
+    );
+    return new Response(queueStream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no"
+      }
+    });
+  } catch (error) {
+    await heartbeat.stop();
+    throw error;
+  }
 }
 
 type GradioCookies = string;

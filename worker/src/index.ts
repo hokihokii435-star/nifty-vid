@@ -650,14 +650,14 @@ async function fetchGradioEventStreamWithReplicaRetry(url: string): Promise<Resp
     }
     text += decoder.decode();
 
-    const blocks = text.split(/\\r?\\n\\r?\\n/);
+    const blocks = text.split(/\r?\n\r?\n/);
     const hasReplicaError = blocks.some(block => {
-      const eventName = block.split(/\\r?\\n/)
+      const eventName = block.split(/\r?\n/)
         .find(line => line.startsWith("event:"))?.slice(6).trim();
       if (eventName !== "error") return false;
       const data = block.split(/\\r?\\n/)
         .filter(line => line.startsWith("data:"))
-        .map(line => line.slice(5).trim()).join("\\n");
+        .map(line => line.slice(5).trim()).join("\n");
       let detail: any = null;
       try { detail = JSON.parse(data); } catch { /* inspect raw text below */ }
       const message = typeof detail?.message === "string" ? detail.message : data;

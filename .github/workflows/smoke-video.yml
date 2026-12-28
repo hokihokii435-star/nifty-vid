@@ -32,13 +32,37 @@ jobs:
           diagnostic.raise_for_status()
           print("Worker diagnostics:", diagnostic.json())
           space = os.environ["HF_SPACE_BASE"].rstrip("/")
-          source = "https://raw.githubusercontent.com/gradio-app/gradio/main/test/test_files/bus.png"
-
-          image = requests.get(source, timeout=45)
-          image.raise_for_status()
-          if not image.headers.get("content-type", "").startswith("image/"):
-              raise RuntimeError("Public test fixture is not an image")
-          print(f"Test image downloaded: {len(image.content)} bytes")
+          # Build a tiny valid PNG locally so external fixture hosts cannot
+          # make the smoke test fail before reaching the video generator.
+          import struct, zlib
+          width, height = 320, 240
+          rows = []
+          for y in range(height):
+              row = bytearray([0])
+              for x in range(width):
+                  if y < 150:
+                      pixel = (135, 190, 230)
+                  elif y < 190:
+                      pixel = (85, 145, 80)
+                  else:
+                      pixel = (65, 65, 70)
+                  if 75 <= x < 250 and 95 <= y < 175:
+                      pixel = (235, 180, 45)
+                  if 95 <= x < 145 and 110 <= y < 140:
+                      pixel = (80, 150, 195)
+                  if 155 <= x < 220 and 110 <= y < 140:
+                      pixel = (80, 150, 195)
+                  if (105 <= x < 135 or 195 <= x < 225) and 165 <= y < 190:
+                      pixel = (25, 25, 25)
+                  row.extend(pixel)
+              rows.append(bytes(row))
+          def png_chunk(kind, data):
+              return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+          raw_png = b"".join(rows)
+          image_bytes = (b"\\x89PNG\\r\\n\\x1a\\n" +
+              png_chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0)) +
+              png_chunk(b"IDAT", zlib.compress(raw_png)) + png_chunk(b"IEND", b""))
+          print(f"Local PNG test fixture created: {len(image_bytes)} bytes")
 
           params = {
               "prompt": "A city bus moves slowly forward on a quiet street, smooth natural motion, stable camera, realistic movement, no text",
@@ -48,7 +72,7 @@ jobs:
           response = requests.post(
               worker + "/generate",
               data={"params": json.dumps(params)},
-              files={"image": ("bus.png", image.content, "image/png")},
+              files={"image": ("bus.png", image_bytes, "image/png")},
               headers={"Accept": "text/event-stream"},
               stream=True,
               timeout=(30, 1200)

@@ -10,6 +10,7 @@ export interface Env {
   HF_FN_NAME: string;
   AI: Ai;
   APIPEDIA_API_KEY?: string;
+  LIKA_API_TOKEN?: string;
 }
 
 const DEFAULT_NEGATIVE_PROMPT =
@@ -46,6 +47,39 @@ export default {
 
     if (req.method === "OPTIONS") {
       return withCors(new Response(null, { status: 204 }), origin, env);
+    }
+
+    // Private API for authorized external clients (for example, a configured GPT Action).
+    if (url.pathname.startsWith("/api/")) {
+      if (!isAuthorizedLikaApi(req, env)) {
+        return withCors(jsonResponse({ error: "Unauthorized" }, 401), origin, env);
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/health") {
+        return withCors(jsonResponse({ ok: true, service: "lika-ai-video-api" }), origin, env);
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/generate") {
+        try {
+          return withCors(await handleGenerate(req, env), origin, env);
+        } catch (err) {
+          return withCors(jsonResponse({
+            error: err instanceof Error ? err.message : String(err)
+          }, 500), origin, env);
+        }
+      }
+
+      if (req.method === "GET" && (url.pathname === "/api/video" || url.pathname === "/api/download")) {
+        try {
+          return withCors(await handleVideoFile(req, env, url.pathname === "/api/download"), origin, env);
+        } catch (err) {
+          return withCors(jsonResponse({
+            error: err instanceof Error ? err.message : String(err)
+          }, 502), origin, env);
+        }
+      }
+
+      return withCors(jsonResponse({ error: "Not found" }, 404), origin, env);
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
@@ -99,6 +133,22 @@ export default {
     return withCors(jsonResponse({ error: "Not found" }, 404), origin, env);
   }
 } satisfies ExportedHandler<Env>;
+
+
+function isAuthorizedLikaApi(req: Request, env: Env): boolean {
+  const expected = env.LIKA_API_TOKEN?.trim();
+  const authorization = req.headers.get("Authorization") || "";
+  if (!expected || !authorization.startsWith("Bearer ")) return false;
+
+  const supplied = authorization.slice(7).trim();
+  const a = new TextEncoder().encode(supplied);
+  const b = new TextEncoder().encode(expected);
+  if (a.length !== b.length) return false;
+
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) mismatch |= a[i] ^ b[i];
+  return mismatch === 0;
+}
 
 /* ================= AI VOICE ================= */
 

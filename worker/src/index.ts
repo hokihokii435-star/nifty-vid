@@ -262,13 +262,13 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         pending += decoder.decode(chunk, { stream: true });
-        let boundary = pending.indexOf("\\n\\n");
+        let boundary = pending.indexOf("\n\n");
 
         while (boundary !== -1) {
           const eventBlock = pending.slice(0, boundary);
           pending = pending.slice(boundary + 2);
           logVideoSseEvent(eventBlock);
-          boundary = pending.indexOf("\\n\\n");
+          boundary = pending.indexOf("\n\n");
         }
 
         controller.enqueue(chunk);

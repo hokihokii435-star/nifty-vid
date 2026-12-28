@@ -102,9 +102,12 @@ jobs:
               raise RuntimeError("Unexpected video output: " + repr(video)[:1000])
 
           print("Gradio generation completed; checking Worker playback proxy")
+          print("Returned video URL:", file_url)
           query = quote(file_url, safe="")
           playback = requests.get(worker + "/video?url=" + query, timeout=(30, 180))
           print("Playback proxy HTTP:", playback.status_code, "type:", playback.headers.get("content-type"))
+          if not playback.ok:
+              print("Playback error body:", playback.text[:1000])
           playback.raise_for_status()
           video_bytes = playback.content
           if len(video_bytes) < 4096:

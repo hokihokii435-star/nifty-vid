@@ -651,7 +651,7 @@ async function submitJob(
     5,
     "UniPCMultistep",
     3.0,
-    24,
+    16,
     false,
     true
   ];

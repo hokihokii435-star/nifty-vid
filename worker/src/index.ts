@@ -325,12 +325,11 @@ async function submitJob(
   params: UserParams,
   env: Env
 ): Promise<string> {
+  // Gradio's upload API returns a server-side path. For filepath inputs,
+  // its API expects only path + the FileData meta marker; the server resolves
+  // the uploaded file itself. Do not synthesize a public file URL here.
   const inputImage = {
     path: imagePath,
-    url: `${env.HF_SPACE_BASE}/gradio_api/file=${imagePath}`,
-    orig_name: origName,
-    size: null,
-    mime_type: null,
     meta: { _type: "gradio.FileData" }
   };
 

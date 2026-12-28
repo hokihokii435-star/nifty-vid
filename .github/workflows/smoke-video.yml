@@ -86,20 +86,17 @@ jobs:
           if not isinstance(payload, list) or not payload:
               raise RuntimeError("Unexpected Gradio completion payload: " + repr(payload)[:1000])
 
-          video = payload[0]
-          print("Raw Gradio video output:", repr(video)[:1200])
+          video = payload[1] if len(payload) > 1 and payload[1] is not None else payload[0]
+          print("Raw Gradio video output (same preference as LIKA frontend):", repr(video)[:1200])
           if isinstance(video, str):
               file_url = video if video.startswith("http") else space + "/gradio_api/file=" + video.lstrip("/")
           elif isinstance(video, dict):
-              candidate = video.get("url") or video.get("path")
-              if not candidate:
-                  raise RuntimeError("No URL/path in video FileData: " + repr(video)[:1000])
-              if candidate.startswith("http"):
-                  file_url = candidate
-              elif candidate.startswith("/gradio_api/file=") or candidate.startswith("/file="):
-                  file_url = space + candidate
+              if video.get("url"):
+                  file_url = video["url"]
+              elif video.get("path"):
+                  file_url = space + "/gradio_api/file=" + video["path"].lstrip("/")
               else:
-                  file_url = space + "/gradio_api/file=" + candidate.lstrip("/")
+                  raise RuntimeError("No URL/path in video FileData: " + repr(video)[:1000])
           else:
               raise RuntimeError("Unexpected video output: " + repr(video)[:1000])
 

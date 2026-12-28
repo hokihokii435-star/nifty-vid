@@ -87,40 +87,17 @@ jobs:
               raise RuntimeError("Unexpected Gradio completion payload: " + repr(payload)[:1000])
 
           video = payload[1] if len(payload) > 1 and payload[1] is not None else payload[0]
-          print("Raw Gradio video output (same preference as LIKA frontend):", repr(video)[:1200])
-          if isinstance(video, str):
-              file_url = video if video.startswith("http") else space + "/gradio_api/file=" + video.lstrip("/")
-          elif isinstance(video, dict):
-              if video.get("url"):
-                  file_url = video["url"]
-              elif video.get("path"):
-                  file_url = space + "/gradio_api/file=" + video["path"].lstrip("/")
-              else:
-                  raise RuntimeError("No URL/path in video FileData: " + repr(video)[:1000])
-          else:
-              raise RuntimeError("Unexpected video output: " + repr(video)[:1000])
-
-          print("Gradio generation completed; checking Worker playback proxy")
-          print("Returned video URL:", file_url)
-          query = quote(file_url, safe="")
-          playback = requests.get(worker + "/video?url=" + query, timeout=(30, 180))
-          print("Playback proxy HTTP:", playback.status_code, "type:", playback.headers.get("content-type"))
-          if not playback.ok:
-              print("Playback error body:", playback.text[:1000])
-          playback.raise_for_status()
-          video_bytes = playback.content
+          print("Worker completion output:", repr(video)[:1200])
+          if not isinstance(video, dict) or not isinstance(video.get("url"), str):
+              raise RuntimeError("Worker did not return an inline authenticated video URL")
+          data_url = video["url"]
+          if not data_url.startswith("data:video/mp4;base64,"):
+              raise RuntimeError("Worker result is not an inline MP4 data URL")
+          import base64
+          video_bytes = base64.b64decode(data_url.split(",", 1)[1], validate=True)
           if len(video_bytes) < 4096:
               raise RuntimeError(f"Video response too small: {len(video_bytes)} bytes")
           if b"ftyp" not in video_bytes[:64]:
-              raise RuntimeError("Playback response does not contain an MP4 ftyp signature")
-          print(f"MP4 playback verified: {len(video_bytes)} bytes")
-
-          download = requests.get(worker + "/download?url=" + query, timeout=(30, 180))
-          print("Download proxy HTTP:", download.status_code, "type:", download.headers.get("content-type"))
-          download.raise_for_status()
-          if len(download.content) != len(video_bytes) or b"ftyp" not in download.content[:64]:
-              raise RuntimeError("Download proxy did not return the same valid MP4")
-          if "attachment" not in download.headers.get("content-disposition", ""):
-              raise RuntimeError("Download response is missing attachment disposition")
-          print("PASS: real MP4 generated, playable through /video, and downloadable through /download")
+              raise RuntimeError("Worker response does not contain a valid MP4 ftyp signature")
+          print(f"PASS: authenticated Gradio file fetched inside Worker; valid MP4 returned ({len(video_bytes)} bytes)")
           PY

@@ -1,4 +1,5 @@
 name: LIKA real video smoke test
+# Re-run after the current Worker deployment to verify production behavior.
 
 on:
   push:

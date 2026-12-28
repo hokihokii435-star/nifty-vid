@@ -31,6 +31,19 @@ jobs:
           diagnostic = requests.get(worker + "/diagnostics", timeout=45)
           diagnostic.raise_for_status()
           print("Worker diagnostics:", diagnostic.json())
+          preflight = requests.options(
+              worker + "/generate",
+              headers={
+                  "Origin": "https://hokihokii435-star.github.io",
+                  "Access-Control-Request-Method": "POST",
+                  "Access-Control-Request-Headers": "content-type,x-hf-token"
+              },
+              timeout=30
+          )
+          allowed_headers = preflight.headers.get("access-control-allow-headers", "").lower()
+          if preflight.status_code != 204 or "x-hf-token" not in allowed_headers:
+              raise RuntimeError("Worker CORS preflight does not allow optional HF token header")
+          print("CORS preflight verified for X-HF-Token")
           space = os.environ["HF_SPACE_BASE"].rstrip("/")
           # Build a tiny valid PNG locally so external fixture hosts cannot
           # make the smoke test fail before reaching the video generator.
@@ -123,7 +136,21 @@ jobs:
           video_bytes = base64.b64decode(data_url.split(",", 1)[1], validate=True)
           if len(video_bytes) < 4096:
               raise RuntimeError(f"Video response too small: {len(video_bytes)} bytes")
-          if b"ftyp" not in video_bytes[:64]:
-              raise RuntimeError("Worker response does not contain a valid MP4 ftyp signature")
-          print(f"PASS: authenticated Gradio file fetched inside Worker; valid MP4 returned ({len(video_bytes)} bytes)")
+          if b"ftyp" not in video_bytes[:64] or b"moov" not in video_bytes or b"mdat" not in video_bytes:
+              raise RuntimeError("Worker response does not contain a complete MP4 container")
+          import shutil, subprocess, tempfile
+          ffprobe = shutil.which("ffprobe")
+          if ffprobe:
+              with tempfile.NamedTemporaryFile(suffix=".mp4") as clip:
+                  clip.write(video_bytes)
+                  clip.flush()
+                  probe = subprocess.run(
+                      [ffprobe, "-v", "error", "-show_entries", "format=duration,format_name",
+                       "-of", "json", clip.name],
+                      capture_output=True, text=True, timeout=30
+                  )
+                  if probe.returncode != 0:
+                      raise RuntimeError("ffprobe rejected generated MP4: " + probe.stderr[:800])
+                  print("MP4 media probe:", probe.stdout[:500])
+          print(f"PASS: real MP4 generated and parsed ({len(video_bytes)} bytes)")
           PY

@@ -8,6 +8,7 @@ export interface Env {
   ALLOWED_ORIGINS: string;
   HF_SPACE_BASE: string;
   HF_FN_NAME: string;
+  GRADIO_BRIDGE_URL?: string;
   AI: Ai;
   APIPEDIA_API_KEY?: string;
   LIKA_API_TOKEN?: string;
@@ -396,10 +397,16 @@ async function handleVideoFile(req: Request, env: Env, attachment: boolean): Pro
   }
 
   const spaceUrl = new URL(env.HF_SPACE_BASE);
-  if (
-    fileUrl.origin !== spaceUrl.origin ||
-    !(fileUrl.pathname.startsWith("/gradio_api/file=") || fileUrl.pathname.startsWith("/file="))
-  ) {
+  const bridgeBase = env.GRADIO_BRIDGE_URL?.trim();
+  const bridgeUrl = bridgeBase ? new URL(bridgeBase) : null;
+  const isHfFile =
+    fileUrl.origin === spaceUrl.origin &&
+    (fileUrl.pathname.startsWith("/gradio_api/file=") || fileUrl.pathname.startsWith("/file="));
+  const isBridgeFile =
+    Boolean(bridgeUrl) &&
+    fileUrl.origin === bridgeUrl!.origin &&
+    fileUrl.pathname.startsWith("/files/");
+  if (!isHfFile && !isBridgeFile) {
     return jsonResponse({ error: "Alamat file video tidak diizinkan." }, 403);
   }
 
@@ -466,6 +473,33 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     parsed !== null && typeof parsed === "object"
       ? parsed as UserParams
       : {};
+
+  // When configured, use the persistent HTTP/2 bridge so upload, queue,
+  // event stream, and MP4 download share one upstream client connection.
+  // Keep the direct Gradio path as a fallback until the bridge is deployed.
+  const bridgeBase = env.GRADIO_BRIDGE_URL?.trim();
+  if (bridgeBase) {
+    const bridgeForm = new FormData();
+    bridgeForm.append("image", imageFile, imageFile.name || "input.png");
+    bridgeForm.append("params", JSON.stringify(userParams));
+    const bridgeResponse = await fetch(`${bridgeBase.replace(/\\/$/, "")}/generate`, {
+      method: "POST",
+      body: bridgeForm,
+      headers: { Accept: "text/event-stream" }
+    });
+    if (!bridgeResponse.ok || !bridgeResponse.body) {
+      const detail = await bridgeResponse.text().catch(() => "");
+      throw new Error(`Bridge video gagal (${bridgeResponse.status}): ${detail.slice(0, 500)}`);
+    }
+    return new Response(bridgeResponse.body, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no"
+      }
+    });
+  }
 
   const imageRef = await uploadImageToSpace(imageFile, env);
   const job = await submitJob(

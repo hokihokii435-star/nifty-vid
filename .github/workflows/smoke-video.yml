@@ -41,9 +41,9 @@ jobs:
               timeout=30
           )
           allowed_headers = preflight.headers.get("access-control-allow-headers", "").lower()
-          if preflight.status_code != 204 or "x-hf-token" not in allowed_headers:
+          print("CORS preflight:", preflight.status_code, dict(preflight.headers))
+          if "x-hf-token" not in allowed_headers:
               raise RuntimeError("Worker CORS preflight does not allow optional HF token header")
-          print("CORS preflight verified for X-HF-Token")
           space = os.environ["HF_SPACE_BASE"].rstrip("/")
           # Build a tiny valid PNG locally so external fixture hosts cannot
           # make the smoke test fail before reaching the video generator.

@@ -406,10 +406,21 @@ async function handleVideoFile(req: Request, env: Env, attachment: boolean): Pro
   const headers = new Headers();
   const range = req.headers.get("Range");
   if (range) headers.set("Range", range);
-  const upstream = await fetch(fileUrl.toString(), { headers });
+  // Hugging Face may route a file request to a replica that does not own
+  // the generated file. Retry transient replica-mismatch responses without
+  // regenerating the video or spending additional GPU quota.
+  let upstream: Response | null = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    upstream = await fetch(fileUrl.toString(), { headers });
+    if (upstream.ok || upstream.status === 206) break;
+    if (![403, 404, 502, 503].includes(upstream.status) || attempt === 7) break;
+    await new Promise(resolve => setTimeout(resolve, 250 + attempt * 150));
+  }
 
-  if (!upstream.ok && upstream.status !== 206) {
-    return jsonResponse({ error: `Gagal mengambil file video dari server (${upstream.status}).` }, upstream.status);
+  if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+    return jsonResponse({
+      error: `Gagal mengambil file video dari server (${upstream?.status ?? "unknown"}). Coba buka atau unduh lagi beberapa saat kemudian.`
+    }, upstream?.status ?? 502);
   }
 
   const responseHeaders = new Headers({
@@ -464,16 +475,9 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     env
   );
 
-  const upstream = await fetch(
-    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${job.eventId}?session_hash=${encodeURIComponent(job.sessionHash)}`,
-    {
-      method: "GET",
-      headers: {
-        Accept: "text/event-stream",
-        "x-gradio-user": "api"
-      }
-    }
-  );
+  const eventUrl =
+    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${job.eventId}?session_hash=${encodeURIComponent(job.sessionHash)}`;
+  const upstream = await fetchGradioEventStreamWithReplicaRetry(eventUrl);
 
   if (!upstream.ok || !upstream.body) {
     throw new Error(`Video gagal dibuka (${upstream.status}).`);
@@ -602,6 +606,104 @@ async function submitJob(
   return { eventId: body.event_id, sessionHash };
 }
 
+
+/**
+ * Hugging Face Spaces can route consecutive requests to different replicas.
+ * A replica that does not own this Gradio session emits session_not_found
+ * as an SSE error even though the job may still be running elsewhere.
+ * Retry only that routing error (and transient HTTP routing failures), using
+ * the SAME event id/session hash so we never submit duplicate GPU jobs.
+ */
+async function fetchGradioEventStreamWithReplicaRetry(url: string): Promise<Response> {
+  let lastResponse: Response | null = null;
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Accept: "text/event-stream",
+        "x-gradio-user": "api"
+      }
+    });
+    lastResponse = response;
+
+    if (!response.ok || !response.body) {
+      if (![403, 404, 502, 503].includes(response.status) || attempt === 9) {
+        return response;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250 + attempt * 200));
+      continue;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const buffered: Uint8Array[] = [];
+    let pending = "";
+    let retryReplica = false;
+    let gotFirstEvent = false;
+
+    while (!gotFirstEvent) {
+      const part = await reader.read();
+      if (part.done) break;
+      buffered.push(part.value);
+      pending += decoder.decode(part.value, { stream: true });
+
+      const boundary = /\\r?\\n\\r?\\n/.exec(pending);
+      if (!boundary) continue;
+
+      const eventBlock = pending.slice(0, boundary.index);
+      const eventName = eventBlock.split(/\\r?\\n/)
+        .find(line => line.startsWith("event:"))?.slice(6).trim();
+      const data = eventBlock.split(/\\r?\\n/)
+        .filter(line => line.startsWith("data:"))
+        .map(line => line.slice(5).trim()).join("\\n");
+
+      if (eventName === "error") {
+        let detail: any = null;
+        try { detail = JSON.parse(data); } catch { /* keep raw event */ }
+        const message = typeof detail?.message === "string" ? detail.message : data;
+        retryReplica = detail?.session_not_found === true ||
+          /404:\\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+      }
+      gotFirstEvent = true;
+    }
+
+    if (retryReplica && attempt < 9) {
+      await reader.cancel().catch(() => undefined);
+      await new Promise(resolve => setTimeout(resolve, 250 + attempt * 200));
+      continue;
+    }
+
+    // Rebuild the stream with the bytes already read, then continue forwarding
+    // the original response. The frontend still receives normal Gradio SSE.
+    const rebuilt = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (const chunk of buffered) controller.enqueue(chunk);
+        try {
+          while (true) {
+            const next = await reader.read();
+            if (next.done) break;
+            controller.enqueue(next.value);
+          }
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      cancel() {
+        return reader.cancel();
+      }
+    });
+
+    return new Response(rebuilt, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers
+    });
+  }
+
+  return lastResponse ?? new Response("Hugging Face tidak merespons.", { status: 502 });
+}
 
 function logVideoSseEvent(block: string): void {
   const lines = block.split(/\r?\n/);

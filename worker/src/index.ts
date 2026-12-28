@@ -504,7 +504,10 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   // Keep the same Gradio identity and cookies across upload, queue submit,
   // and SSE polling. Hugging Face may use its affinity cookie to route these
   // requests back to the replica that owns the uploaded file and queue session.
-  const uploaded = await uploadImageToSpace(imageFile, env);
+  // Establish the Space session first so Hugging Face can issue its replica-affinity cookie.
+  // Reuse that cookie for upload, job submission, and the event stream.
+  const initialCookies = await bootstrapGradioSession(env);
+  const uploaded = await uploadImageToSpace(imageFile, env, initialCookies);
   const job = await submitJob(
     uploaded.path,
     imageFile.name,
@@ -586,9 +589,26 @@ function updateGradioCookies(current: GradioCookies, response: Response): Gradio
   return [...jar.entries()].map(([key, value]) => `${key}=${value}`).join("; ");
 }
 
+async function bootstrapGradioSession(env: Env): Promise<GradioCookies> {
+  const response = await fetch(`${env.HF_SPACE_BASE.replace(/\\/$/, "")}/`, {
+    method: "GET",
+    headers: {
+      Accept: "text/html,application/xhtml+xml",
+      "x-gradio-user": "lika-api"
+    },
+    redirect: "follow"
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`Gagal membuka sesi Hugging Face (${response.status}): ${detail.slice(0, 250)}`);
+  }
+  return updateGradioCookies("", response);
+}
+
 async function uploadImageToSpace(
   file: File,
-  env: Env
+  env: Env,
+  initialCookies: GradioCookies
 ): Promise<{ path: string; cookies: GradioCookies }> {
   const fd = new FormData();
   fd.append("files", file, file.name || "input.png");
@@ -597,7 +617,10 @@ async function uploadImageToSpace(
     `${env.HF_SPACE_BASE}/gradio_api/upload`,
     {
       method: "POST",
-      headers: { "x-gradio-user": "lika-api" },
+      headers: {
+        "x-gradio-user": "lika-api",
+        ...(initialCookies ? { Cookie: initialCookies } : {})
+      },
       body: fd
     }
   );
@@ -607,7 +630,7 @@ async function uploadImageToSpace(
     throw new Error(`Upload gambar gagal (${res.status}): ${detail.slice(0, 300)}`);
   }
 
-  const cookies = updateGradioCookies("", res);
+  const cookies = updateGradioCookies(initialCookies, res);
   const paths = await res.json() as string[];
 
   if (!Array.isArray(paths) || !paths[0]) {

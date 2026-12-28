@@ -376,13 +376,13 @@ async function submitJob(
 
 
 function logVideoSseEvent(block: string): void {
-  const lines = block.split(/\\r?\\n/);
+  const lines = block.split(/\r?\n/);
   const eventName = lines.find(line => line.startsWith("event:"))
     ?.slice(6).trim();
   const data = lines
     .filter(line => line.startsWith("data:"))
     .map(line => line.slice(5).trim())
-    .join("\\n");
+    .join("\n");
 
   if (eventName === "error") {
     console.error("HF_VIDEO_SSE_ERROR", data.slice(0, 1500) || "(empty error payload)");

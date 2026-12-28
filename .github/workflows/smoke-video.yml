@@ -65,7 +65,7 @@ jobs:
               elif line.startswith("data:"):
                   data_lines.append(line[5:].strip())
               elif not line:
-                  data = "\\n".join(data_lines)
+                  data = "\n".join(data_lines)
                   if event_name == "error":
                       raise RuntimeError("Gradio generation error: " + data[:1500])
                   if event_name == "complete":

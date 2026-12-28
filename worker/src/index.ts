@@ -792,24 +792,18 @@ async function submitQueueJob(
     meta: { _type: "gradio.FileData" }
   };
 
-  // Exact 16-input order from the live Space configuration.
+  // Input order for the maintained zerogpu-aoti Wan 2.2 I2V Space.
+  // This endpoint has nine inputs and two outputs (video + seed).
   const data = [
     inputImage,
-    null,
     params.prompt?.trim() ||
       "make this image come alive, cinematic motion, smooth animation",
-    clampInt(params.steps ?? 6, 1, 10),
+    clampInt(params.steps ?? 4, 1, 10),
     DEFAULT_NEGATIVE_PROMPT,
-    clampFloat(params.duration_seconds ?? 3.5, 0.5, 4.5),
+    clampFloat(params.duration_seconds ?? 3.5, 0.5, 5),
     1,
     1,
     42,
-    true,
-    5,
-    "UniPCMultistep",
-    3.0,
-    16,
-    false,
     true
   ];
 
@@ -1028,7 +1022,12 @@ function createGradioQueueResultStream(
                 // Fetch the temporary Gradio file while its session cookie is
                 // still available. The browser cannot access this private
                 // replica-local path later through a fresh unauthenticated request.
-                const preferredIndex = outputs.length > 1 && outputs[1] != null ? 1 : 0;
+                const preferredIndex = outputs.findIndex((value: any) =>
+                  typeof value === "string" ||
+                  (value && typeof value === "object" &&
+                    (typeof value.url === "string" || typeof value.path === "string"))
+                );
+                if (preferredIndex < 0) throw new Error("Gradio tidak mengembalikan file video.");
                 const fileData = outputs[preferredIndex];
                 const rawUrl = typeof fileData === "string"
                   ? (fileData.startsWith("http") ? fileData : `${env.HF_SPACE_BASE.replace(/\/$/, "")}/gradio_api/file=${fileData.replace(/^\//, "")}`)

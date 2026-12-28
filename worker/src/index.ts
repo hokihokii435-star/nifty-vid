@@ -94,7 +94,7 @@ export default {
     // Safe, read-only upstream diagnostics. This reveals no credentials or cookies.
     if (req.method === "GET" && url.pathname === "/diagnostics") {
       try {
-        const base = env.HF_SPACE_BASE.replace(/\\/$/, "");
+        const base = env.HF_SPACE_BASE.replace(/\/$/, "");
         const [root, config, openapi] = await Promise.all([
           fetch(base + "/", { headers: { Accept: "text/html" } }),
           fetch(base + "/config", { headers: { Accept: "application/json" } }),

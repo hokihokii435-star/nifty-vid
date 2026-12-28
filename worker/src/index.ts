@@ -501,17 +501,21 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     });
   }
 
-  const imageRef = await uploadImageToSpace(imageFile, env);
+  // Keep the same Gradio identity and cookies across upload, queue submit,
+  // and SSE polling. Hugging Face may use its affinity cookie to route these
+  // requests back to the replica that owns the uploaded file and queue session.
+  const uploaded = await uploadImageToSpace(imageFile, env);
   const job = await submitJob(
-    imageRef,
+    uploaded.path,
     imageFile.name,
     userParams,
-    env
+    env,
+    uploaded.cookies
   );
 
   const eventUrl =
     `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${job.eventId}?session_hash=${encodeURIComponent(job.sessionHash)}`;
-  const upstream = await fetchGradioEventStreamWithReplicaRetry(eventUrl);
+  const upstream = await fetchGradioEventStreamWithReplicaRetry(eventUrl, job.cookies);
 
   if (!upstream.ok || !upstream.body) {
     throw new Error(`Video gagal dibuka (${upstream.status}).`);
@@ -555,10 +559,37 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   });
 }
 
+type GradioCookies = string;
+
+function updateGradioCookies(current: GradioCookies, response: Response): GradioCookies {
+  const headerBag = response.headers as Headers & { getSetCookie?: () => string[] };
+  let setCookies = headerBag.getSetCookie?.() ?? [];
+  if (!setCookies.length) {
+    const combined = response.headers.get("set-cookie");
+    if (combined) {
+      // Split combined Set-Cookie values only at cookie boundaries, not commas
+      // inside Expires attributes.
+      setCookies = combined.split(/,\\s*(?=[!#$%&'*+.^_\x60|~0-9A-Za-z-]+=)/);
+    }
+  }
+  const jar = new Map<string, string>();
+  for (const item of current.split(";")) {
+    const part = item.trim();
+    const equals = part.indexOf("=");
+    if (equals > 0) jar.set(part.slice(0, equals), part.slice(equals + 1));
+  }
+  for (const item of setCookies) {
+    const pair = item.split(";", 1)[0]?.trim() ?? "";
+    const equals = pair.indexOf("=");
+    if (equals > 0) jar.set(pair.slice(0, equals), pair.slice(equals + 1));
+  }
+  return [...jar.entries()].map(([key, value]) => `${key}=${value}`).join("; ");
+}
+
 async function uploadImageToSpace(
   file: File,
   env: Env
-): Promise<string> {
+): Promise<{ path: string; cookies: GradioCookies }> {
   const fd = new FormData();
   fd.append("files", file, file.name || "input.png");
 
@@ -566,29 +597,33 @@ async function uploadImageToSpace(
     `${env.HF_SPACE_BASE}/gradio_api/upload`,
     {
       method: "POST",
+      headers: { "x-gradio-user": "lika-api" },
       body: fd
     }
   );
 
   if (!res.ok) {
-    throw new Error(`Upload gambar gagal (${res.status}).`);
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Upload gambar gagal (${res.status}): ${detail.slice(0, 300)}`);
   }
 
+  const cookies = updateGradioCookies("", res);
   const paths = await res.json() as string[];
 
   if (!Array.isArray(paths) || !paths[0]) {
     throw new Error("Hasil upload gambar tidak valid.");
   }
 
-  return paths[0];
+  return { path: paths[0], cookies };
 }
 
 async function submitJob(
   imagePath: string,
   origName: string,
   params: UserParams,
-  env: Env
-): Promise<{ eventId: string; sessionHash: string }> {
+  env: Env,
+  initialCookies: GradioCookies
+): Promise<{ eventId: string; sessionHash: string; cookies: GradioCookies }> {
   // Gradio's upload API returns a server-side path. For filepath inputs,
   // its API expects only path + the FileData meta marker; the server resolves
   // the uploaded file itself. Do not synthesize a public file URL here.
@@ -621,23 +656,26 @@ async function submitJob(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-gradio-user": "api"
+        "x-gradio-user": "lika-api",
+        ...(initialCookies ? { Cookie: initialCookies } : {})
       },
       body: JSON.stringify({ data, session_hash: sessionHash })
     }
   );
 
   if (!res.ok) {
-    throw new Error(`Pengiriman job video gagal (${res.status}).`);
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Pengiriman job video gagal (${res.status}): ${detail.slice(0, 300)}`);
   }
 
+  const cookies = updateGradioCookies(initialCookies, res);
   const body = await res.json() as { event_id?: string };
 
   if (!body.event_id) {
     throw new Error("Video tidak memberikan event_id.");
   }
 
-  return { eventId: body.event_id, sessionHash };
+  return { eventId: body.event_id, sessionHash, cookies };
 }
 
 
@@ -648,17 +686,23 @@ async function submitJob(
  * Retry only that routing error (and transient HTTP routing failures), using
  * the SAME event id/session hash so we never submit duplicate GPU jobs.
  */
-async function fetchGradioEventStreamWithReplicaRetry(url: string): Promise<Response> {
+async function fetchGradioEventStreamWithReplicaRetry(
+  url: string,
+  initialCookies: GradioCookies
+): Promise<Response> {
   let lastResponse: Response | null = null;
+  let cookies = initialCookies;
 
   for (let attempt = 0; attempt < 10; attempt++) {
     const response = await fetch(url, {
       method: "GET",
       headers: {
         Accept: "text/event-stream",
-        "x-gradio-user": "api"
+        "x-gradio-user": "lika-api",
+        ...(cookies ? { Cookie: cookies } : {})
       }
     });
+    cookies = updateGradioCookies(cookies, response);
     lastResponse = response;
 
     if (!response.ok || !response.body) {

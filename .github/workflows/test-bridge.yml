@@ -1,0 +1,27 @@
+name: Test LIKA HTTP/2 bridge
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bridge/**"
+      - "render.yaml"
+      - ".github/workflows/test-bridge.yml"
+  pull_request:
+    paths:
+      - "bridge/**"
+      - "render.yaml"
+      - ".github/workflows/test-bridge.yml"
+
+jobs:
+  bridge-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r bridge/requirements.txt
+      - name: Compile Python source
+        run: python -m compileall -q bridge

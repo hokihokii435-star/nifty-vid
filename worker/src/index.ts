@@ -1115,19 +1115,33 @@ function createGradioQueueResultStream(
                   : (typeof fileData?.url === "string" ? fileData.url :
                     typeof fileData?.path === "string" ? `${env.HF_SPACE_BASE.replace(/\/$/, "")}/gradio_api/file=${fileData.path.replace(/^\//, "")}` : "");
                 if (!rawUrl) throw new Error("Alamat file video dari Gradio tidak ditemukan.");
-                const fileResponse = await fetch(rawUrl, {
-                  headers: {
-                    Accept: "video/mp4,application/octet-stream;q=0.9,*/*;q=0.8",
-                    Referer: env.HF_SPACE_BASE.replace(/\/$/, "") + "/",
-                    ...(sessionCookies ? { Cookie: sessionCookies } : {}),
-                    ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {}),
-                    ...(replica ? { "X-Proxied-Replica": replica } : {})
-                  },
-                  cf: { cacheTtl: 0, cacheEverything: false }
+                const fileHeaders = new Headers({
+                  Accept: "video/mp4,application/octet-stream;q=0.9,*/*;q=0.8",
+                  Referer: env.HF_SPACE_BASE.replace(/\/$/, "") + "/",
+                  ...(sessionCookies ? { Cookie: sessionCookies } : {}),
+                  ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {}),
+                  ...(replica ? { "X-Proxied-Replica": replica } : {})
                 });
-                if (!fileResponse.ok) {
-                  const detail = (await fileResponse.text().catch(() => "")).slice(0, 300);
-                  throw new Error(`Gagal mengambil MP4 dari sesi Gradio (${fileResponse.status}): ${detail}`);
+                let fileResponse: Response | null = null;
+                let fileDetail = "";
+                let fileReplica = "";
+                for (let attempt = 0; attempt < 8; attempt++) {
+                  const retryUrl = new URL(rawUrl);
+                  retryUrl.searchParams.set("_lika_file_retry", `${Date.now()}-${attempt}-${crypto.randomUUID()}`);
+                  fileResponse = await fetch(retryUrl.toString(), {
+                    headers: fileHeaders,
+                    cf: { cacheTtl: 0, cacheEverything: false }
+                  });
+                  fileReplica = fileResponse.headers.get("x-proxied-replica") ?? "";
+                  if (fileResponse.ok && (!replica || !fileReplica || fileReplica === replica)) break;
+                  fileDetail = (await fileResponse.clone().text().catch(() => "")).slice(0, 300);
+                  if (![403, 404, 429, 502, 503].includes(fileResponse.status) || attempt === 7) break;
+                  await new Promise(resolve => setTimeout(resolve, 250 + attempt * 300));
+                }
+                if (!fileResponse?.ok) {
+                  throw new Error(
+                    `Gagal mengambil MP4 dari replika Gradio (HTTP ${fileResponse?.status ?? "unknown"}, sesi ${replica || "?"}, file ${fileReplica || "?"}): ${fileDetail}`
+                  );
                 }
                 const videoBytes = new Uint8Array(await fileResponse.arrayBuffer());
                 if (videoBytes.length < 1024 || !videoBytes.slice(0, 64).some((_, index) =>

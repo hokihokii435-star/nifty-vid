@@ -55,6 +55,17 @@ export default {
       }), origin, env);
     }
 
+
+    if (req.method === "GET" && (url.pathname === "/video" || url.pathname === "/download")) {
+      try {
+        return withCors(await handleVideoFile(req, env, url.pathname === "/download"), origin, env);
+      } catch (err) {
+        return withCors(jsonResponse({
+          error: err instanceof Error ? err.message : String(err)
+        }, 502), origin, env);
+      }
+    }
+
     if (req.method === "POST" && url.pathname === "/generate") {
       try {
         return withCors(await handleGenerate(req, env), origin, env);
@@ -208,6 +219,55 @@ async function handleImage(req: Request, env: Env): Promise<Response> {
 }
 
 /* ================= AI VIDEO ================= */
+
+
+async function handleVideoFile(req: Request, env: Env, attachment: boolean): Promise<Response> {
+  const rawFileUrl = new URL(req.url).searchParams.get("url");
+  if (!rawFileUrl) return jsonResponse({ error: "Alamat video tidak ditemukan." }, 400);
+
+  let fileUrl: URL;
+  try {
+    fileUrl = new URL(rawFileUrl);
+  } catch {
+    return jsonResponse({ error: "Alamat video tidak valid." }, 400);
+  }
+
+  const spaceUrl = new URL(env.HF_SPACE_BASE);
+  if (
+    fileUrl.origin !== spaceUrl.origin ||
+    !(fileUrl.pathname.startsWith("/gradio_api/file=") || fileUrl.pathname.startsWith("/file="))
+  ) {
+    return jsonResponse({ error: "Alamat file video tidak diizinkan." }, 403);
+  }
+
+  const headers = new Headers();
+  const range = req.headers.get("Range");
+  if (range) headers.set("Range", range);
+  const upstream = await fetch(fileUrl.toString(), { headers });
+
+  if (!upstream.ok && upstream.status !== 206) {
+    return jsonResponse({ error: `Gagal mengambil file video dari server (${upstream.status}).` }, upstream.status);
+  }
+
+  const responseHeaders = new Headers({
+    "Content-Type": upstream.headers.get("Content-Type") || "video/mp4",
+    "Cache-Control": "no-store",
+    "Accept-Ranges": upstream.headers.get("Accept-Ranges") || "bytes",
+    "Content-Disposition": attachment
+      ? 'attachment; filename="lika-ai-video.mp4"'
+      : 'inline; filename="lika-ai-video.mp4"'
+  });
+  for (const name of ["Content-Length", "Content-Range"]) {
+    const value = upstream.headers.get(name);
+    if (value) responseHeaders.set(name, value);
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders
+  });
+}
 
 async function handleGenerate(req: Request, env: Env): Promise<Response> {
   const form = await req.formData();

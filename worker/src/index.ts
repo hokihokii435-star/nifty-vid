@@ -648,22 +648,22 @@ async function fetchGradioEventStreamWithReplicaRetry(url: string): Promise<Resp
       buffered.push(part.value);
       pending += decoder.decode(part.value, { stream: true });
 
-      const boundary = /\\r?\\n\\r?\\n/.exec(pending);
+      const boundary = /\r?\n\r?\n/.exec(pending);
       if (!boundary) continue;
 
       const eventBlock = pending.slice(0, boundary.index);
-      const eventName = eventBlock.split(/\\r?\\n/)
+      const eventName = eventBlock.split(/\r?\n/)
         .find(line => line.startsWith("event:"))?.slice(6).trim();
-      const data = eventBlock.split(/\\r?\\n/)
+      const data = eventBlock.split(/\r?\n/)
         .filter(line => line.startsWith("data:"))
-        .map(line => line.slice(5).trim()).join("\\n");
+        .map(line => line.slice(5).trim()).join("\n");
 
       if (eventName === "error") {
         let detail: any = null;
         try { detail = JSON.parse(data); } catch { /* keep raw event */ }
         const message = typeof detail?.message === "string" ? detail.message : data;
         retryReplica = detail?.session_not_found === true ||
-          /404:\\s*Not Found|session[_ ]not[_ ]found/i.test(message);
+          /404:\s*Not Found|session[_ ]not[_ ]found/i.test(message);
       }
       gotFirstEvent = true;
     }

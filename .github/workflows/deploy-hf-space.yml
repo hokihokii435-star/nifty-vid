@@ -74,11 +74,9 @@ jobs:
               raise SystemExit("Upstream app.py changed: expected MP4 tempfile line not found; refusing unsafe automatic patch.")
           if "demo.queue().launch(mcp_server=True, css=css)" not in code:
               raise SystemExit("Upstream app.py changed: expected Gradio launch line not found; refusing unsafe automatic patch.")
-          if "import os\n" not in code:
-              code = code.replace("import tempfile\n", "import tempfile\nimport os\n", 1)
           code = code.replace(
               "import tempfile\n",
-              "import tempfile\n\nOUTPUT_DIR = os.path.abspath(\"outputs\")\n",
+              "import tempfile\nimport os\n\nOUTPUT_DIR = os.path.abspath(\"outputs\")\n",
               1,
           )
           code = code.replace(

@@ -572,7 +572,7 @@ function updateGradioCookies(current: GradioCookies, response: Response): Gradio
     if (combined) {
       // Split combined Set-Cookie values only at cookie boundaries, not commas
       // inside Expires attributes.
-      setCookies = combined.split(/,\\s*(?=[!#$%&'*+.^_\x60|~0-9A-Za-z-]+=)/);
+      setCookies = combined.split(/,\s*(?=[!#$%&'*+.^_\x60|~0-9A-Za-z-]+=)/);
     }
   }
   const jar = new Map<string, string>();
@@ -590,7 +590,7 @@ function updateGradioCookies(current: GradioCookies, response: Response): Gradio
 }
 
 async function bootstrapGradioSession(env: Env): Promise<GradioCookies> {
-  const response = await fetch(`${env.HF_SPACE_BASE.replace(/\\/$/, "")}/`, {
+  const response = await fetch(`${env.HF_SPACE_BASE.replace(/\/$/, "")}/`, {
     method: "GET",
     headers: {
       Accept: "text/html,application/xhtml+xml",

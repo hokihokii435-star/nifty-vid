@@ -1200,7 +1200,7 @@ function withCors(
   );
   headers.set(
     "Access-Control-Allow-Headers",
-    "Content-Type"
+    "Content-Type, X-HF-Token"
   );
   headers.set("Access-Control-Max-Age", "86400");
 

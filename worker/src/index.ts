@@ -623,22 +623,94 @@ function updateGradioCookies(current: GradioCookies, response: Response): Gradio
   return [...jar.entries()].map(([key, value]) => `${key}=${value}`).join("; ");
 }
 
-async function bootstrapGradioSession(env: Env): Promise<GradioCookies> {
-  const response = await fetch(`${env.HF_SPACE_BASE.replace(/\/$/, "")}/`, {
-    method: "GET",
+async function bootstrapGradioSession(
+  env: Env
+): Promise<{ cookies: GradioCookies; fnIndex: number }> {
+  const base = env.HF_SPACE_BASE.replace(/\/$/, "");
+  const root = await fetch(base + "/", {
     headers: {
       Accept: "text/html,application/xhtml+xml",
       "x-gradio-user": "lika-api"
     },
     redirect: "follow"
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`Gagal membuka sesi Hugging Face (${response.status}): ${detail.slice(0, 250)}`);
+  if (!root.ok) {
+    const detail = await root.text().catch(() => "");
+    throw new Error(`Gagal membuka sesi Hugging Face (${root.status}): ${detail.slice(0, 250)}`);
   }
-  return updateGradioCookies("", response);
+  let cookies = updateGradioCookies("", root);
+
+  const configResponse = await fetch(base + "/config", {
+    headers: {
+      Accept: "application/json",
+      "x-gradio-user": "lika-api",
+      ...(cookies ? { Cookie: cookies } : {})
+    }
+  });
+  if (!configResponse.ok) {
+    const detail = await configResponse.text().catch(() => "");
+    throw new Error(`Gagal membaca konfigurasi Gradio (${configResponse.status}): ${detail.slice(0, 250)}`);
+  }
+  cookies = updateGradioCookies(cookies, configResponse);
+  const config = await configResponse.json() as {
+    dependencies?: Array<{ id?: number; api_name?: string | null }>;
+  };
+  const dependencies = Array.isArray(config.dependencies) ? config.dependencies : [];
+  const index = dependencies.findIndex(dep =>
+    (dep.api_name ?? "").replace(/^\/+/, "") === env.HF_FN_NAME.replace(/^\/+/, "")
+  );
+  if (index < 0) {
+    const names = dependencies.map(dep => dep.api_name).filter(Boolean).join(", ");
+    throw new Error(`Endpoint Gradio ${env.HF_FN_NAME} tidak ditemukan. Endpoint tersedia: ${names}`);
+  }
+  const fnIndex = dependencies[index]?.id ?? index;
+  return { cookies, fnIndex };
 }
 
+async function startGradioHeartbeat(
+  env: Env,
+  sessionHash: string,
+  initialCookies: GradioCookies
+): Promise<{ cookies: GradioCookies; stop: () => Promise<void> }> {
+  const response = await fetch(
+    `${env.HF_SPACE_BASE.replace(/\/$/, "")}/heartbeat/${encodeURIComponent(sessionHash)}`,
+    {
+      headers: {
+        Accept: "text/event-stream",
+        "x-gradio-user": "lika-api",
+        ...(initialCookies ? { Cookie: initialCookies } : {})
+      }
+    }
+  );
+  if (!response.ok || !response.body) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`Gagal membuka heartbeat Gradio (${response.status}): ${detail.slice(0, 250)}`);
+  }
+
+  const cookies = updateGradioCookies(initialCookies, response);
+  const reader = response.body.getReader();
+  let stopped = false;
+  const pump = (async () => {
+    try {
+      while (!stopped) {
+        const part = await reader.read();
+        if (part.done) break;
+      }
+    } catch {
+      // A heartbeat disconnect is surfaced by the queue stream or by stop().
+    }
+  })();
+
+  return {
+    cookies,
+    stop: async () => {
+      if (stopped) return;
+      stopped = true;
+      await reader.cancel().catch(() => undefined);
+      await pump.catch(() => undefined);
+    }
+  };
+}
 async function uploadImageToSpace(
   file: File,
   env: Env,
@@ -674,25 +746,23 @@ async function uploadImageToSpace(
   return { path: paths[0], cookies };
 }
 
-async function submitJob(
+async function submitQueueJob(
   imagePath: string,
   origName: string,
   params: UserParams,
   env: Env,
-  initialCookies: GradioCookies
-): Promise<{ eventId: string; sessionHash: string; cookies: GradioCookies }> {
-  // Gradio's upload API returns a server-side path. For filepath inputs,
-  // its API expects only path + the FileData meta marker; the server resolves
-  // the uploaded file itself. Do not synthesize a public file URL here.
+  initialCookies: GradioCookies,
+  fnIndex: number,
+  sessionHash: string
+): Promise<{ eventId: string; cookies: GradioCookies }> {
+  // Match gradio_client's FileData shape, including the original filename.
   const inputImage = {
     path: imagePath,
+    orig_name: origName || "input.png",
     meta: { _type: "gradio.FileData" }
   };
 
-  // Saravutw Wan 2.2 I2V Lightning Space exposes 16 UI inputs in this order:
-  // input image, optional last image, prompt, steps, negative prompt, duration,
-  // two guidance scales, seed, randomize seed, quality, scheduler, flow shift,
-  // frame multiplier, safe mode, and display-result toggle.
+  // Exact 16-input order from the live Space configuration.
   const data = [
     inputImage,
     null,
@@ -713,10 +783,8 @@ async function submitJob(
     true
   ];
 
-  // Reuse one Gradio session hash for job submission and the SSE stream.
-  const sessionHash = crypto.randomUUID();
-  const res = await fetch(
-    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}`,
+  const response = await fetch(
+    `${env.HF_SPACE_BASE.replace(/\/$/, "")}/queue/join`,
     {
       method: "POST",
       headers: {
@@ -724,25 +792,18 @@ async function submitJob(
         "x-gradio-user": "lika-api",
         ...(initialCookies ? { Cookie: initialCookies } : {})
       },
-      body: JSON.stringify({ data, session_hash: sessionHash })
+      body: JSON.stringify({ data, fn_index: fnIndex, session_hash: sessionHash })
     }
   );
-
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`Pengiriman job video gagal (${res.status}): ${detail.slice(0, 300)}`);
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`Pengiriman job video gagal (${response.status}): ${detail.slice(0, 500)}`);
   }
-
-  const cookies = updateGradioCookies(initialCookies, res);
-  const body = await res.json() as { event_id?: string };
-
-  if (!body.event_id) {
-    throw new Error("Video tidak memberikan event_id.");
-  }
-
-  return { eventId: body.event_id, sessionHash, cookies };
+  const cookies = updateGradioCookies(initialCookies, response);
+  const body = await response.json() as { event_id?: string };
+  if (!body.event_id) throw new Error("Gradio tidak memberikan event_id.");
+  return { eventId: body.event_id, cookies };
 }
-
 
 /**
  * Hugging Face Spaces can route consecutive requests to different replicas.

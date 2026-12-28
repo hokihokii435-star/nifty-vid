@@ -457,7 +457,7 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       : {};
 
   const imageRef = await uploadImageToSpace(imageFile, env);
-  const eventId = await submitJob(
+  const job = await submitJob(
     imageRef,
     imageFile.name,
     userParams,
@@ -465,7 +465,7 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   );
 
   const upstream = await fetch(
-    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${eventId}?session_hash=${encodeURIComponent(sessionHash)}`,
+    `${env.HF_SPACE_BASE}/gradio_api/call/${env.HF_FN_NAME}/${job.eventId}?session_hash=${encodeURIComponent(job.sessionHash)}`,
     {
       method: "GET",
       headers: {
@@ -550,7 +550,7 @@ async function submitJob(
   origName: string,
   params: UserParams,
   env: Env
-): Promise<string> {
+): Promise<{ eventId: string; sessionHash: string }> {
   // Gradio's upload API returns a server-side path. For filepath inputs,
   // its API expects only path + the FileData meta marker; the server resolves
   // the uploaded file itself. Do not synthesize a public file URL here.
@@ -599,7 +599,7 @@ async function submitJob(
     throw new Error("Video tidak memberikan event_id.");
   }
 
-  return body.event_id;
+  return { eventId: body.event_id, sessionHash };
 }
 
 

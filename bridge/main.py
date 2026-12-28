@@ -113,30 +113,30 @@ async def generate(
                     try:
                         chunk = await asyncio.wait_for(iterator.__anext__(), timeout=10)
                     except asyncio.TimeoutError:
-                        yield ": lika-bridge-keepalive\\n\\n"
+                        yield ": lika-bridge-keepalive\n\n"
                         continue
                     except StopAsyncIteration:
                         break
                     buffer += chunk
-                    while "\\n\\n" in buffer or "\\r\\n\\r\\n" in buffer:
+                    while "\n\n" in buffer or "\r\n\r\n" in buffer:
                         # Gradio normally emits LF boundaries; normalize CRLF.
-                        normalized = buffer.replace("\\r\\n", "\\n")
-                        if "\\n\\n" not in normalized:
+                        normalized = buffer.replace("\r\n", "\n")
+                        if "\n\n" not in normalized:
                             break
-                        block, rest = normalized.split("\\n\\n", 1)
+                        block, rest = normalized.split("\n\n", 1)
                         buffer = rest
                         name = "message"
                         payload_lines = []
-                        for line in block.split("\\n"):
+                        for line in block.split("\n"):
                             if line.startswith("event:"):
                                 name = line[6:].strip()
                             elif line.startswith("data:"):
                                 payload_lines.append(line[5:].strip())
-                        payload_text = "\\n".join(payload_lines)
+                        payload_text = "\n".join(payload_lines)
                         if not payload_text:
                             continue
                         if name == "error":
-                            yield f"event: error\\ndata: {json.dumps(payload_text)}\\n\\n"
+                            yield f"event: error\ndata: {json.dumps(payload_text)}\n\n"
                             return
                         if name == "complete":
                             result = json.loads(payload_text)
@@ -164,7 +164,7 @@ async def generate(
                             video_response = await client.get(remote_url)
                             video_response.raise_for_status()
                             video_bytes = video_response.content
-                            if not video_bytes.startswith(b"\\x00\\x00\\x00") and b"ftyp" not in video_bytes[:32]:
+                            if not video_bytes.startswith(b"\x00\x00\x00") and b"ftyp" not in video_bytes[:32]:
                                 raise RuntimeError("File hasil bukan MP4 yang valid.")
                             file_id = uuid.uuid4().hex
                             video_cache[file_id] = (time.time(), video_bytes)
@@ -179,16 +179,16 @@ async def generate(
                             }
                             seed = result[2] if len(result) > 2 else 42
                             output = [file_data, file_data, seed]
-                            yield "event: complete\\ndata: " + json.dumps(output) + "\\n\\n"
+                            yield "event: complete\ndata: " + json.dumps(output) + "\n\n"
                             return
                         # Forward progress events in Gradio's SSE format.
-                        yield f"event: {name}\\ndata: {payload_text}\\n\\n"
+                        yield f"event: {name}\ndata: {payload_text}\n\n"
 
             if buffer.strip():
-                yield "event: error\\ndata: " + json.dumps("Koneksi Hugging Face terputus sebelum video selesai.") + "\\n\\n"
+                yield "event: error\ndata: " + json.dumps("Koneksi Hugging Face terputus sebelum video selesai.") + "\n\n"
         except Exception as exc:
             message = str(exc)[:1000] or "Kesalahan bridge tidak diketahui."
-            yield "event: error\\ndata: " + json.dumps(message, ensure_ascii=False) + "\\n\\n"
+            yield "event: error\ndata: " + json.dumps(message, ensure_ascii=False) + "\n\n"
 
     return StreamingResponse(
         events(),

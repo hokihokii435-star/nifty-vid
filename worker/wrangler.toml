@@ -4,6 +4,7 @@
 # version (we hit a public HF Space, no API key), so the config is short.
 
 name = "lika-ai-video"
+account_id = "0b167de9f0f7a11175c3164370dbbe3e"
 main = "src/index.ts"
 compatibility_date = "2025-05-01"
 

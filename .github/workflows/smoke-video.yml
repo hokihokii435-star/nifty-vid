@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/smoke-video.yml"
+      - "worker/src/index.ts"
   workflow_dispatch:
 
 permissions:
@@ -26,6 +27,9 @@ jobs:
           import requests
 
           worker = os.environ["WORKER_BASE"].rstrip("/")
+          diagnostic = requests.get(worker + "/diagnostics", timeout=45)
+          diagnostic.raise_for_status()
+          print("Worker diagnostics:", diagnostic.json())
           space = os.environ["HF_SPACE_BASE"].rstrip("/")
           source = "https://raw.githubusercontent.com/gradio-app/gradio/main/test/test_files/bus.png"
 

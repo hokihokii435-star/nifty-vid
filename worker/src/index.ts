@@ -604,7 +604,9 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     const queueStream = createGradioQueueResultStream(
       upstream.body,
       job.eventId,
-      heartbeat.stop
+      heartbeat.stop,
+      env,
+      job.cookies || uploaded.cookies || heartbeat.cookies
     );
     return new Response(queueStream, {
       headers: {
@@ -963,7 +965,9 @@ async function fetchGradioEventStreamWithReplicaRetry(
 function createGradioQueueResultStream(
   upstream: ReadableStream<Uint8Array>,
   eventId: string,
-  stopHeartbeat: () => Promise<void>
+  stopHeartbeat: () => Promise<void>,
+  env: Env,
+  sessionCookies: string
 ): ReadableStream<Uint8Array> {
   const reader = upstream.getReader();
   const decoder = new TextDecoder();
@@ -1020,6 +1024,44 @@ function createGradioQueueResultStream(
                 const outputs = message.output?.data;
                 if (!Array.isArray(outputs) || !outputs.length) {
                   throw new Error("Gradio menyelesaikan job tanpa mengembalikan file video.");
+                }
+                // Fetch the temporary Gradio file while its session cookie is
+                // still available. The browser cannot access this private
+                // replica-local path later through a fresh unauthenticated request.
+                const preferredIndex = outputs.length > 1 && outputs[1] != null ? 1 : 0;
+                const fileData = outputs[preferredIndex];
+                const rawUrl = typeof fileData === "string"
+                  ? (fileData.startsWith("http") ? fileData : `${env.HF_SPACE_BASE.replace(/\/$/, "")}/gradio_api/file=${fileData.replace(/^\//, "")}`)
+                  : (typeof fileData?.url === "string" ? fileData.url :
+                    typeof fileData?.path === "string" ? `${env.HF_SPACE_BASE.replace(/\/$/, "")}/gradio_api/file=${fileData.path.replace(/^\//, "")}` : "");
+                if (!rawUrl) throw new Error("Alamat file video dari Gradio tidak ditemukan.");
+                const fileResponse = await fetch(rawUrl, {
+                  headers: {
+                    Accept: "video/mp4,application/octet-stream;q=0.9,*/*;q=0.8",
+                    Referer: env.HF_SPACE_BASE.replace(/\/$/, "") + "/",
+                    ...(sessionCookies ? { Cookie: sessionCookies } : {})
+                  },
+                  cf: { cacheTtl: 0, cacheEverything: false }
+                });
+                if (!fileResponse.ok) {
+                  const detail = (await fileResponse.text().catch(() => "")).slice(0, 300);
+                  throw new Error(`Gagal mengambil MP4 dari sesi Gradio (${fileResponse.status}): ${detail}`);
+                }
+                const videoBytes = new Uint8Array(await fileResponse.arrayBuffer());
+                if (videoBytes.length < 1024 || !videoBytes.slice(0, 64).some((_, index) =>
+                  index >= 4 && String.fromCharCode(...videoBytes.slice(index, index + 4)) === "ftyp")) {
+                  throw new Error("File dari Gradio bukan MP4 yang valid.");
+                }
+                let binary = "";
+                for (let offset = 0; offset < videoBytes.length; offset += 0x8000) {
+                  binary += String.fromCharCode(...videoBytes.subarray(offset, Math.min(offset + 0x8000, videoBytes.length)));
+                }
+                const dataUrl = "data:video/mp4;base64," + btoa(binary);
+                if (fileData && typeof fileData === "object") {
+                  fileData.url = dataUrl;
+                  delete fileData.path;
+                } else {
+                  outputs[preferredIndex] = { url: dataUrl };
                 }
                 controller.enqueue(encoder.encode(
                   `event: complete\ndata: ${JSON.stringify(outputs)}\n\n`

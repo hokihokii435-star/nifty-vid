@@ -1,10 +1,6 @@
 name: Deploy LIKA-owned Hugging Face Space
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/deploy-hf-space.yml"
   workflow_dispatch:
 
 permissions:

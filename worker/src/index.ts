@@ -678,7 +678,7 @@ async function bootstrapGradioSession(
     throw new Error(`Endpoint Gradio ${env.HF_FN_NAME} tidak ditemukan. Endpoint tersedia: ${names}`);
   }
   const fnIndex = dependencies[index]?.id ?? index;
-  const apiPrefix = (config.api_prefix ?? "").replace(/^\\/+|\\/+$/g, "");
+  const apiPrefix = (config.api_prefix ?? "").replace(/^\/+|\/+$/g, "");
   return { cookies, fnIndex, apiPrefix };
 }
 
